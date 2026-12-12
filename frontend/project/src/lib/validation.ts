@@ -1,18 +1,22 @@
 // src/lib/validation.ts - zod schemas
 import { z } from 'zod';
 
-export const signupSchema = z.object({
-  username: z
-    .string()
-    .min(3, 'Username must be at least 3 characters')
-    .max(32, 'Username too long')
-    .regex(/^[a-zA-Z0-9_.-]+$/, 'Only letters, numbers, _ - . allowed'),
+const verificationFields = z.object({
   email: z.string().email('Invalid email address').toLowerCase().trim(),
   password: z
     .string()
     .min(8, 'Password must be at least 8 characters')
-    .max(128, 'Password too long'),
+    .refine(value => new TextEncoder().encode(value).length <= 72, 'Password must be at most 72 bytes'),
+  confirmPassword: z.string(),
 });
+const passwordsMatch = { path: ['confirmPassword'], message: 'Passwords do not match' };
+export const verificationCredentialsSchema = verificationFields.refine(data => data.password === data.confirmPassword, passwordsMatch);
+export const signupSchema = verificationFields.extend({
+  username: z.string()
+    .min(3, 'Username must be at least 3 characters')
+    .max(32, 'Username too long')
+    .regex(/^[a-zA-Z0-9_.-]+$/, 'Only letters, numbers, _ - . allowed'),
+}).refine(data => data.password === data.confirmPassword, passwordsMatch);
 
 export type SignupInput = z.infer<typeof signupSchema>;
 

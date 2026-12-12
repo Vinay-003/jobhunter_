@@ -3,20 +3,23 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Icon from './Icon';
 import DragReturn from './DragReturn';
 import { Button, Logo, ScoreRing, ThemeToggle } from './UI';
-import { loginSchema, signupSchema } from '../lib/validation';
+import { loginSchema, signupSchema, verificationCredentialsSchema } from '../lib/validation';
 import { useAuth } from '../features/auth/AuthContext';
 import { getApiErrorMessage } from '../lib/api';
 
 export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const pendingEmail = mode === 'signup' ? searchParams.get('email') ?? '' : '';
+  const continuingVerification = Boolean(pendingEmail);
   const { login, signup, verifyOtp, resendOtp } = useAuth();
 
   const [step, setStep] = useState<'credentials' | 'otp'>('credentials');
   const [show, setShow] = useState(false);
   const [username, setUsername] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(pendingEmail);
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [otp, setOtp] = useState('');
 
   const [error, setError] = useState('');
@@ -26,17 +29,6 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
 
   // Resend cooldown timer (60s)
   const [countdown, setCountdown] = useState(0);
-
-  useEffect(() => {
-    if (mode === 'signup') {
-      const urlEmail = searchParams.get('email');
-      if (urlEmail) {
-        setEmail(urlEmail);
-        setStep('otp');
-        setCountdown(60);
-      }
-    }
-  }, [searchParams, mode]);
 
   useEffect(() => {
     if (countdown <= 0) return;
@@ -60,7 +52,9 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
       }
       setLoading(true);
       try {
-        await verifyOtp(email, trimmedOtp, mode === 'login' ? 'login' : 'verification', mode === 'signup' ? password : undefined);
+        await verifyOtp(email, trimmedOtp, 'verification', password);
+        setPassword('');
+        setConfirmPassword('');
         navigate('/app/ats', { replace: true });
       } catch (err) {
         setError(getApiErrorMessage(err));
@@ -72,7 +66,9 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
 
     const parsed = mode === 'login'
       ? loginSchema.safeParse({ email, password })
-      : signupSchema.safeParse({ username, email, password });
+      : continuingVerification
+        ? verificationCredentialsSchema.safeParse({ email, password, confirmPassword })
+        : signupSchema.safeParse({ username, email, password, confirmPassword });
 
     if (!parsed.success) {
       const fields: Record<string, string> = {};
@@ -84,12 +80,22 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
       return;
     }
 
+    if (continuingVerification) {
+      setEmail(parsed.data.email);
+      setConfirmPassword('');
+      setStep('otp');
+      return;
+    }
+
     setLoading(true);
     try {
       if (mode === 'signup') {
-        const res = await signup(username, email, password);
+        const res = await signup(username, parsed.data.email, password);
         if (res.requiresVerification) {
-          setSearchParams({ email }, { replace: true });
+          const verificationEmail = res.email ?? parsed.data.email;
+          setEmail(verificationEmail);
+          setConfirmPassword('');
+          setSearchParams({ email: verificationEmail }, { replace: true });
           setStep('otp');
           setCountdown(60);
           setInfoMessage('Verification code sent to your email.');
@@ -117,7 +123,7 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
     setInfoMessage('');
     setLoading(true);
     try {
-      await resendOtp(email, mode === 'login' ? 'login' : 'verification');
+      await resendOtp(email, 'verification');
       setCountdown(60);
       setInfoMessage('A new verification code has been sent to your email.');
     } catch (err) {
@@ -128,7 +134,7 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
   };
 
   const fieldError = (field: string) =>
-    fieldErrors[field] && <span className="auth-field-error" role="alert">{fieldErrors[field]}</span>;
+    fieldErrors[field] && <span id={`auth-${field}-error`} className="auth-field-error" role="alert">{fieldErrors[field]}</span>;
 
   return (
     <div className="auth-page">
@@ -149,7 +155,7 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
               <>
                 <h1>Check your inbox.</h1>
                 <p>
-                  We sent a 6-digit verification code to <strong>{email}</strong>. Enter it below to continue.
+                  Enter the 6-digit verification code for <strong>{email}</strong>.
                 </p>
                 <form onSubmit={handleSubmit} noValidate>
                   <label>
@@ -171,14 +177,10 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
                     </div>
                   </label>
 
-                  {mode === 'signup' && <label>
-                    <span>Set your password</span>
-                    <div className="field"><input type="password" autoComplete="new-password" minLength={8} maxLength={72} required value={password} onChange={event => setPassword(event.target.value)} /></div>
-                  </label>}
                   {infoMessage && <p className="auth-message" role="status">{infoMessage}</p>}
                   {error && <p className="auth-message auth-message--error" role="alert">{error}</p>}
 
-                  <Button className="auth-submit" icon="arrow" type="submit" disabled={loading || otp.length < 6 || (mode === 'signup' && password.length < 8)}>
+                  <Button className="auth-submit" icon="arrow" type="submit" disabled={loading || otp.length < 6}>
                     {loading ? 'Verifying…' : 'Verify & Continue'}
                   </Button>
                 </form>
@@ -206,7 +208,17 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
 
                   <button
                     type="button"
-                    onClick={() => { setStep('credentials'); setOtp(''); setError(''); setInfoMessage(''); }}
+                    onClick={() => {
+                      setStep('credentials');
+                      setEmail('');
+                      setPassword('');
+                      setConfirmPassword('');
+                      setOtp('');
+                      setCountdown(0);
+                      setError('');
+                      setInfoMessage('');
+                      navigate('/signup', { replace: true });
+                    }}
                     style={{
                       background: 'none',
                       border: 'none',
@@ -223,14 +235,16 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
               </>
             ) : (
               <>
-                <h1>{mode === 'login' ? 'Welcome back.' : 'Build your career workspace.'}</h1>
+                <h1>{mode === 'login' ? 'Welcome back.' : continuingVerification ? 'Finish creating your account.' : 'Build your career workspace.'}</h1>
                 <p>
                   {mode === 'login'
                     ? 'Continue where you left off — reports, saved resumes and role matches included.'
-                    : 'One private workspace for resume diagnostics, role matching and focused job discovery.'}
+                    : continuingVerification
+                      ? 'Enter and confirm your password to continue to email verification.'
+                      : 'One private workspace for resume diagnostics, role matching and focused job discovery.'}
                 </p>
                 <form onSubmit={handleSubmit} noValidate>
-                  {mode === 'signup' && (
+                  {mode === 'signup' && !continuingVerification && (
                     <label>
                       <span id="auth-username-label">Username</span>
                       <div className="field">
@@ -254,6 +268,7 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
                       <input
                         aria-labelledby="auth-email-label"
                         type="email"
+                        readOnly={continuingVerification}
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         placeholder="you@example.com"
@@ -272,9 +287,10 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
                         type={show ? 'text' : 'password'}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="At least 8 characters"
+                        placeholder={mode === 'signup' ? 'At least 8 characters' : undefined}
                         autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                         aria-invalid={!!fieldErrors.password}
+                        aria-describedby={fieldErrors.password ? 'auth-password-error' : undefined}
                       />
                       <button type="button" onClick={() => setShow((v) => !v)} aria-label={show ? 'Hide password' : 'Show password'}>
                         {show ? 'Hide' : 'Show'}
@@ -282,9 +298,27 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
                     </div>
                     {fieldError('password')}
                   </label>
+                  {mode === 'signup' && (
+                    <label>
+                      <span id="auth-confirm-password-label">Confirm password</span>
+                      <div className="field">
+                        <Icon name="lock" />
+                        <input
+                          aria-labelledby="auth-confirm-password-label"
+                          type={show ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={confirmPassword}
+                          onChange={event => setConfirmPassword(event.target.value)}
+                          aria-invalid={!!fieldErrors.confirmPassword}
+                          aria-describedby={fieldErrors.confirmPassword ? 'auth-confirmPassword-error' : undefined}
+                        />
+                      </div>
+                      {fieldError('confirmPassword')}
+                    </label>
+                  )}
                   {error && <p className="auth-message auth-message--error" role="alert">{error}</p>}
                   <Button className="auth-submit" icon="arrow" type="submit" disabled={loading}>
-                    {loading ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create workspace'}
+                    {loading ? 'Please wait…' : mode === 'login' ? 'Sign in' : continuingVerification ? 'Continue to verification' : 'Create workspace'}
                   </Button>
                 </form>
                 <p className="auth-switch">
