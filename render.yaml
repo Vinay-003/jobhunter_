@@ -17,7 +17,7 @@ services:
     region: oregon
     plan: free
     rootDir: backend
-    branch: dev
+    branch: master
     installCommand: npm ci --include=dev
     buildCommand: npm ci --include=dev && npm run build
     # Run migrations as an explicit deploy step, never from web-process startup.
@@ -124,7 +124,7 @@ services:
   - type: web
     name: jobhunter
     runtime: static
-    branch: dev
+    branch: master
     rootDir: frontend/project
     installCommand: npm ci --include=dev
     buildCommand: npm ci --include=dev && npm run build

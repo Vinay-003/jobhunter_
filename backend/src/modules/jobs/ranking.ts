@@ -61,7 +61,23 @@ export type RankResult = {
 };
 
 function normalizeSkillSet(skills: string[]): Set<string> {
-  return new Set(skills.map((s) => normalizeSkill(s).toLowerCase()));
+  const set = new Set<string>();
+  for (const s of skills) {
+    const norm = normalizeSkill(s).toLowerCase();
+    set.add(norm);
+    if (norm === 'c/c++' || norm === 'c and c++') {
+      set.add('c');
+      set.add('c++');
+    }
+    if (norm === 'c++') {
+      set.add('c');
+    }
+    if (norm.includes('rest') || norm.includes('api design') || norm.includes('apis')) {
+      set.add('rest');
+      set.add('api design');
+    }
+  }
+  return set;
 }
 
 // Major Indian metros/states — Jooble returns city names ("Delhi") while users
@@ -174,13 +190,24 @@ export async function rankJobsBatch(
     ...((profile as any).projects ?? []).map((p: any) => `${p.title || ''} ${p.description || ''}`),
   ].join('\n'));
 
-  const candidateSkills = [...new Set([
+  const rawCandidateSkills = [
     ...(profile.skills ?? []),
     ...(profile.skillsNormalized ?? []),
     ...((profile as any).declaredSkills ?? []),
     ...((profile as any).demonstratedSkills ?? []),
     ...experienceSkills,
-  ].map((s) => s.trim()).filter(Boolean))];
+  ].map((s) => s.trim()).filter(Boolean);
+
+  const candidateSkills = [...new Set([
+    ...rawCandidateSkills,
+    ...rawCandidateSkills.flatMap(s => {
+      const lower = s.toLowerCase();
+      const extra: string[] = [];
+      if (lower === 'c/c++' || lower === 'c and c++') extra.push('C', 'C++');
+      if (lower.includes('rest') || lower.includes('api design')) extra.push('REST', 'API Design');
+      return extra;
+    }),
+  ])];
 
   // Corpus for the semantic gate below: a job skill is only semantically trusted
   // when the candidate's own text mentions it — raw label-vs-label embeddings
@@ -234,14 +261,14 @@ export async function rankJobsBatch(
     ...eduChunks,
     ...profileRoles,
     ...candidateSkills,
-  ].map((t) => t.trim()).filter(Boolean))];
+  ].filter((t): t is string => typeof t === 'string' && Boolean(t.trim())).map((t) => t.trim()))];
 
   const jobGroupLists = perJobTexts.map((entry) => [...new Set([
     entry.title,
     ...(entry.responsibilities.length ? entry.responsibilities : [entry.jobDesc]),
     ...(entry.eduText ? [entry.eduText] : []),
     ...entry.jobSkills,
-  ].map((text) => text.trim()).filter(Boolean))]);
+  ].filter((t): t is string => typeof t === 'string' && Boolean(t.trim())).map((t) => t.trim()))]);
   // Global safety valve: a 300-job run would otherwise fan out ~6000 vectors
   // (~190 sequential SageMaker invokes). Round-robin across jobs until the cap
   // so every job keeps its title and highest-priority texts instead of the
@@ -268,7 +295,7 @@ export async function rankJobsBatch(
   const uniq = [...new Set([
     ...resumeGroup,
     ...jobGroup,
-  ].map((t) => t.trim()).filter(Boolean))];
+  ].filter((t): t is string => typeof t === 'string' && Boolean(t.trim())).map((t) => t.trim()))];
 
   const provider = opts?.embeddingProvider ?? getRankingEmbeddingProvider();
   const providerName = (provider as object).constructor?.name ?? 'unknown';
@@ -459,22 +486,40 @@ export async function rankJobsBatch(
       if (responsibilityMatches.length) {
         const supported = responsibilityMatches.filter(r => r.supported).length;
         const total = responsibilityMatches.length;
-        const coverageRatio = total > 0 ? supported / total : 0;
-        const avg = total > 0 ? responsibilityMatches.reduce((sum, r) => sum + r.similarity, 0) / total : 0;
         if (supported === 0) {
           responsibilitySemantic = 0;
+        } else if (supported === total) {
+          responsibilitySemantic = 25;
         } else {
-          const scoreRatio = (coverageRatio * 0.70) + (Math.min(1, Math.max(0, avg / 0.55)) * 0.30);
-          responsibilitySemantic = Math.round(scoreRatio * 25);
+          // Continuous per-responsibility scoring: combines coverage validation (50%)
+          // and similarity depth (50%) so improvements on each bullet register responsively.
+          const totalPoints = responsibilityMatches.reduce((sum, r) => {
+            if (!r.supported && r.similarity < 0.25) return sum;
+            const depth = Math.min(1, Math.max(0, (r.similarity - 0.20) / 0.45));
+            const itemVal = (r.supported ? 0.50 : 0.15) + (depth * 0.50);
+            return sum + Math.min(1, itemVal);
+          }, 0);
+          const scoreRatio = total > 0 ? totalPoints / total : 0;
+          responsibilitySemantic = Math.min(25, Math.round(scoreRatio * 25));
         }
         evidence.push(vec.size ? `Responsibility coverage ${supported}/${responsibilityMatches.length} via ${modelId}` : 'Keyword-only fallback; semantic responsibility evidence unavailable');
       } else if (vec.size && resumeChunks.length) {
         // Unstructured JD or snippet: compute semantic similarity directly between resume chunks and jobDesc
-        const scores = resumeChunks.map(rc => pairScore(rc, jobDesc)).sort((a, b) => b - a);
-        const top = scores.slice(0, 3);
-        const avg = top.length ? top.reduce((a, b) => a + b, 0) / top.length : 0;
+        const scoredChunks = resumeChunks.map(rc => ({ rc, score: pairScore(rc, jobDesc) })).sort((a, b) => b.score - a.score);
+        const top = scoredChunks.slice(0, 3);
+        const avg = top.length ? top.reduce((sum, item) => sum + item.score, 0) / top.length : 0;
         const effectiveAvg = Math.min(1, Math.max(0, avg / 0.55));
         responsibilitySemantic = Math.round(effectiveAvg * 25);
+        const topChunk = scoredChunks[0];
+        const rawCosine = topChunk ? Math.max(-1, Math.min(1, topChunk.score * .6 + .35)) : 0;
+        const supported = Boolean(topChunk && (topChunk.score >= 0.30 || rawCosine >= 0.40));
+        responsibilityMatches.push({
+          responsibility: `Job description scope & responsibilities (${job.title || 'Role'})`,
+          evidence: supported && topChunk ? topChunk.rc.slice(0, 140) : null,
+          similarity: topChunk ? topChunk.score : 0,
+          rawCosine,
+          supported,
+        });
         evidence.push(`Job description semantic alignment: ${Math.round(avg * 100)}% via ${modelId}`);
       } else {
         evidence.push('Semantic responsibility evidence unavailable');
@@ -485,9 +530,11 @@ export async function rankJobsBatch(
     let roleTitle = 0;
     {
       const target = opts?.preferences?.targetRoles ?? [];
-      const titleLower = job.title.toLowerCase();
+      const jobTitleSafe = job.title || '';
+      const titleLower = jobTitleSafe.toLowerCase();
 
       const isDirectMatch = profileRoles.some(r => {
+        if (!r || typeof r !== 'string') return false;
         const rL = r.toLowerCase();
         return titleLower.includes(rL) || rL.includes(titleLower) ||
           rL.split(/\s+/).filter(w => w.length > 3).every(w => titleLower.includes(w));
@@ -496,7 +543,7 @@ export async function rankJobsBatch(
       let maxRoleSim = 0;
       if (vec.size && profileRoles.length) {
         for (const pr of profileRoles) {
-          const s = pairScore(pr, job.title);
+          const s = pairScore(pr, jobTitleSafe);
           if (s > maxRoleSim) maxRoleSim = s;
         }
       }
@@ -514,7 +561,7 @@ export async function rankJobsBatch(
       } else if (maxRoleSim >= 0.15) {
         roleTitle = Math.round(maxRoleSim * 15);
       } else {
-        const actual = roleArea(job.title);
+        const actual = roleArea(jobTitleSafe);
         const areas = profileRoleAreas(profile);
         const desired = target.map(roleArea);
         const compatible = areas.has(actual) || (actual === 'generic' && areas.size > 0);
@@ -522,7 +569,7 @@ export async function rankJobsBatch(
         roleTitle = !compatible || !targeted ? 0 : actual === 'generic' ? 9 : 15;
       }
 
-      const roleLabel = roleArea(job.title);
+      const roleLabel = roleArea(jobTitleSafe);
       evidence.push(`Role ${roleLabel}: ${roleTitle ? `supported by candidate profile${maxRoleSim >= 0.30 ? ` (${Math.round(maxRoleSim * 100)}% semantic alignment)` : ''}` : 'specialization not demonstrated or outside target roles'}`);
     }
 
