@@ -15,6 +15,7 @@ import {
   fetchExistingTailoredResume,
   type TailorSuggestion,
   type ApplySuggestionResult,
+  type ScoreDetails,
 } from '../../lib/tailorApi';
 import SuggestionCard from './SuggestionCard';
 import ScoreRecalculationBanner from './ScoreRecalculationBanner';
@@ -30,7 +31,7 @@ export interface ResumeTailorStudioProps {
     updatedAtsScore: number,
     updatedSemanticScore: number,
     updatedBreakdown?: Record<string, number> | null,
-    updatedScoreDetails?: any
+    updatedScoreDetails?: ScoreDetails | null
   ) => void;
   onClose?: () => void;
 }

@@ -31,6 +31,18 @@ export interface ApplySuggestionPayload {
   originalText?: string;
 }
 
+export interface ScoreDetails {
+  relevanceScore?: number;
+  seniorityPenalty?: number;
+  candidateSeniority?: string | null;
+  jobSeniority?: string | null;
+  semanticStatus?: 'embedded' | 'keyword-only';
+  scoreCap?: number | null;
+  scoreCapReasons?: string[];
+  skillEvidence?: Array<{ skill: string; source: 'demonstrated' | 'declared' | 'unverified' }>;
+  responsibilityMatches?: Array<{ responsibility: string; evidence: string | null; similarity?: number; rawCosine?: number; supported?: boolean }>;
+}
+
 export interface ApplySuggestionResult {
   success: boolean;
   tailoredResumeId: string;
@@ -39,7 +51,7 @@ export interface ApplySuggestionResult {
   updatedScores: ScoreBreakdown;
   scoreDelta: ScoreDelta;
   updatedBreakdown?: Record<string, number> | null;
-  updatedScoreDetails?: any;
+  updatedScoreDetails?: ScoreDetails | null;
   pdfUrl: string;
   downloadUrl?: string;
   appliedSuggestion?: {
