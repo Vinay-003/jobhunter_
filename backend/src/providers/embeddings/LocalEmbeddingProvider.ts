@@ -40,7 +40,7 @@ export class LocalEmbeddingProvider implements EmbeddingProvider {
   constructor(opts?: { modelId?: string }) { this.modelId = opts?.modelId || process.env.LOCAL_EMBEDDING_MODEL || process.env.EMBEDDING_MODEL_ID || MODEL; }
 
   async embed(input: { texts: string[]; purpose: 'resume' | 'job' | 'jd' }) {
-    if (input.texts.length > 2000 || this.queued >= 16) throw new Error('Embedding request exceeds local queue limit');
+    if (input.texts.length > 3000 || this.queued >= 16) throw new Error('Embedding request exceeds local queue limit');
     if (!input.texts.length) return { vectors: [], modelId: this.modelId, dimension: this.dimension };
     const work = async () => {
       const textsToEncode = input.texts.map(t => t.slice(0, 5000));
@@ -56,6 +56,7 @@ export class LocalEmbeddingProvider implements EmbeddingProvider {
         } catch (reqErr: any) {
           result = { id: -1, error: reqErr.message || 'Worker request failed' };
         }
+        if (result.error === 'MODEL_UNAVAILABLE') throw new Error('Local embedding model unavailable');
         if (result.error || !result.vectors || result.vectors.length !== texts.length) {
           console.warn(`[LocalEmbeddingProvider] batch slice failed: ${result.error} — attempting item-by-item recovery for ${texts.length} texts`);
           const recoveredVectors: number[][] = [];

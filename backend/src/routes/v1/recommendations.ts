@@ -29,11 +29,11 @@ const router = Router();
 const workLimiter=rateLimit({windowMs:60_000,max:15,standardHeaders:true,legacyHeaders:false,message:{success:false,message:'Too many recommendation operations; retry shortly.'}});
 // Provider normalization changes invalidate both search payloads and completed
 // recommendations (older Adzuna payloads mislabeled API excerpts as full JDs).
-const retrievalVersion = 9;
+const retrievalVersion = 10;
 // A local-model run is not an AWS validation receipt, even when the configured
 // model name is the same. Keep recommendation snapshots provider-specific.
 const scoringIdentity = [process.env.EMBEDDING_PROVIDER || 'auto', process.env.EMBEDDING_MODEL_ID || '',
-  process.env.LOCAL_EMBEDDING_MODEL || '', process.env.EMBEDDING_MODEL_REVISION || '', process.env.AWS_SAGEMAKER_ENDPOINT_NAME || ''];
+  process.env.LOCAL_EMBEDDING_MODEL || '', process.env.LOCAL_EMBEDDING_FALLBACK || '', process.env.EMBEDDING_MODEL_REVISION || '', process.env.AWS_SAGEMAKER_ENDPOINT_NAME || ''];
 const rankerVersion = `${algorithmVersion}:retrieval-${retrievalVersion}:roles-${ROLE_DISCOVERY_VERSION}:${crypto.createHash('sha256').update(JSON.stringify(scoringIdentity)).digest('hex').slice(0, 12)}`;
 const list = z.array(z.string().trim().min(1).max(120)).max(10);
 const createRunSchema = z.object({
@@ -72,7 +72,7 @@ async function recentClosedUrls(userId:string):Promise<Set<string>> {
   const rows=await pool.query(`SELECT DISTINCT ON (r.job_snapshot_json->>'url') r.job_snapshot_json->>'url' AS url, r.job_snapshot_json->'availability' AS availability
     FROM recommendations r JOIN recommendation_runs rr ON rr.id=r.run_id WHERE rr.user_id=$1 AND r.job_snapshot_json->'availability'->>'checkedAt'>=$2
     ORDER BY r.job_snapshot_json->>'url',r.job_snapshot_json->'availability'->>'checkedAt' DESC LIMIT 1000`,[userId,new Date(Date.now()-86400000).toISOString()]);
-  return new Set(rows.rows.filter(r=>r.url&&r.availability?.status==='closed').map(r=>String(r.url)));
+  return new Set(rows.rows.filter(r=>r.url&&r.availability?.status==='closed'&&r.availability?.source!=='semantic-closure').map(r=>String(r.url)));
 }
 
 async function ownedProfile(resume: any) {
@@ -99,7 +99,7 @@ router.post('/roles', authenticate, workLimiter, validate({ body: z.object({resu
   } catch { return res.status(503).json({success:false,message:'Could not prepare role suggestions'}); }
 });
 
-type RunContext = { runId: string; userId: string; resumeId: string; preferences: ReturnType<typeof effectivePreferences>; forceRefresh: boolean; startedAt: number };
+type RunContext = { runId: string; userId: string; resumeId: string; preferences: ReturnType<typeof effectivePreferences>; forceRefresh: boolean; startedAt: number; resumeHash: string | null; workerToken: string };
 
 /**
  * Retrieval → scoring → persistence for a single run.
@@ -111,16 +111,14 @@ type RunContext = { runId: string; userId: string; resumeId: string; preferences
  * GET /recommendation-runs/:id until status settles on completed|failed.
  */
 async function executeRecommendationRun(ctx: RunContext): Promise<void> {
-  const { runId, userId, resumeId, preferences, forceRefresh, startedAt } = ctx;
+  const { runId, userId, resumeId, preferences, forceRefresh, startedAt, resumeHash, workerToken } = ctx;
   const timings: Record<string, number> = {};
   try {
     const resume = await pool.query(
-      `SELECT * FROM resumes 
-       WHERE (id=$1 OR (user_id=$2 AND parent_resume_id IS NULL AND job_id IS NULL)) AND user_id=$2 
-       ORDER BY (parent_resume_id IS NULL AND job_id IS NULL) DESC, created_at DESC LIMIT 1`,
+      'SELECT * FROM resumes WHERE id=$1 AND user_id=$2',
       [resumeId, userId]
     );
-    if (!resume.rows[0]) throw new Error('RESUME_NOT_FOUND');
+    if (!resume.rows[0] || (resumeHash && resume.rows[0].sha256 !== resumeHash)) throw new Error('RESUME_NOT_FOUND');
     const profile = await ownedProfile(resume.rows[0]);
     if (!profile || !Array.isArray(profile.skills) || !Array.isArray(profile.experience)) throw new Error('PROFILE_UNAVAILABLE');
     const roleDiscovery = await roleSuggestions(profile,resumeId,userId);
@@ -216,8 +214,9 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
           `${a.source}:${a.externalId}`.localeCompare(`${b.source}:${b.externalId}`);
     const candidates = eligible.map(({ job, eligibility }, i) => ({ ...job, eligibility, ...scored[i], confidence: (scored[i] as any).confidence ?? 'Low' })).sort(compare).slice(0,200);
     const availabilityStarted = Date.now();
+    const originalDescriptions = new Map(candidates.map(job => [job, job.description]));
     await checkJobsAvailability(candidates,{maxChecks:20,concurrency:4,batchDeadlineMs:15000});
-    const newlyEnriched = candidates.filter((c: any) => c.descriptionQuality === 'full' && (!c.scoreDetails?.skillEvidence || c.scoreDetails.skillEvidence.length === 0 || c.breakdown?.requiredSkill === 0));
+    const newlyEnriched = candidates.filter((c: any) => c.descriptionQuality === 'full' && c.description !== originalDescriptions.get(c));
     if (newlyEnriched.length > 0) {
       const rescored = await rankJobsBatch(profile, newlyEnriched, { preferences: searchPreferences, ownerId: userId });
       newlyEnriched.forEach((c: any, idx) => {
@@ -241,12 +240,17 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
     }).sort(compare);
     timings.availabilityMs=Date.now()-availabilityStarted;
     timings.totalMs=Date.now()-startedAt;
-    const versions={rankerVersion,profileVersion:PROFILE_VERSION,embeddingModelId:scored[0]?.embeddingModelId??'none'};
+    const versions={rankerVersion,profileVersion:PROFILE_VERSION,embeddingModelId: ranked.length ? [...new Set(ranked.map(job => job.embeddingModelId))].sort().join(',') : 'none'};
     const diagnostics={queries,roleDiscovery,searchRoles:searchPreferences.targetRoles,rejectedReasons,timings,versions,availabilityScope:{checked:Math.min(candidates.length,20),candidates:candidates.length}};
     const persistenceStarted=Date.now();
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const lease = await client.query(
+        "SELECT id FROM recommendation_runs WHERE id=$1 AND worker_token=$2 AND status='running' FOR UPDATE",
+        [runId, workerToken]
+      );
+      if (!lease.rowCount) throw new Error('WORKER_LEASE_LOST');
       const still = await client.query('SELECT id FROM resumes WHERE id=$1 AND user_id=$2 FOR KEY SHARE', [resumeId,userId]);
       if (!still.rows[0]) { await client.query('ROLLBACK'); throw new Error('RESUME_REMOVED'); }
       
@@ -289,16 +293,52 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
         }
       }
       timings.persistenceMs=Date.now()-persistenceStarted;timings.totalMs=Date.now()-startedAt;
-      await client.query(`UPDATE recommendation_runs SET status='completed',completed_at=now(),embedding_model_id=$2,query_plan_json=$3,provider_status_json=$4,candidate_count=$5,returned_count=$6 WHERE id=$1`, [runId,scored[0]?.embeddingModelId ?? 'none',JSON.stringify(diagnostics),JSON.stringify(sources),distinct.length,ranked.length]);
+      await client.query(`UPDATE recommendation_runs SET status='completed',completed_at=now(),embedding_model_id=$2,query_plan_json=$3,provider_status_json=$4,candidate_count=$5,returned_count=$6 WHERE id=$1`, [runId,versions.embeddingModelId,JSON.stringify(diagnostics),JSON.stringify(sources),distinct.length,ranked.length]);
       await client.query('COMMIT');
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
     console.info(`[recommendations] completed count=${ranked.length} timings=${JSON.stringify(timings)}`);
   } catch (error) {
     const message = (error as Error)?.message || '';
     const code = ['ALL_PROVIDERS_FAILED', 'RESUME_REMOVED', 'RESUME_NOT_FOUND', 'PROFILE_UNAVAILABLE'].includes(message) ? message : 'RECOMMENDATION_FAILED';
-    await pool.query("UPDATE recommendation_runs SET status='failed',completed_at=now(),error_code=$2 WHERE id=$1 AND status='running'", [runId, code]).catch(() => undefined);
+    await pool.query("UPDATE recommendation_runs SET status='failed',completed_at=now(),error_code=$2 WHERE id=$1 AND status='running' AND worker_token=$3", [runId, code, workerToken]).catch(() => undefined);
     // Details stay in server logs only: run payloads contain resume content.
     console.warn(`[recommendations] run failed code=${code}`);
+  }
+}
+
+let workerBusy = false;
+
+export async function processRecommendationRuns(): Promise<void> {
+  if (workerBusy) return;
+  workerBusy = true;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  try {
+    await pool.query(`UPDATE recommendation_runs SET status='failed', completed_at=now(), error_code='RUN_ABANDONED'
+      WHERE status='running' AND (lease_until IS NULL OR lease_until <= now())
+        AND (attempts >= 3 OR (ranker_version <> $1 AND created_at < now() - interval '15 minutes'))`, [rankerVersion]);
+    const token = crypto.randomUUID();
+    const claimed = await pool.query(`UPDATE recommendation_runs SET worker_token=$1,
+      lease_until=now() + interval '2 minutes', attempts=attempts+1
+      WHERE id=(SELECT id FROM recommendation_runs WHERE status='running' AND ranker_version=$2
+        AND attempts < 3 AND (lease_until IS NULL OR lease_until <= now())
+        ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+      RETURNING id,user_id,resume_id,resume_sha256,preferences_snapshot_json,force_refresh`, [token, rankerVersion]);
+    const row = claimed.rows[0];
+    if (!row) return;
+    heartbeat = setInterval(() => {
+      void pool.query(`UPDATE recommendation_runs SET lease_until=now() + interval '2 minutes'
+        WHERE id=$1 AND worker_token=$2 AND status='running'`, [row.id, token]).catch(() => undefined);
+    }, 30_000);
+    await executeRecommendationRun({
+      runId: row.id, userId: row.user_id, resumeId: row.resume_id,
+      resumeHash: row.resume_sha256, preferences: row.preferences_snapshot_json,
+      forceRefresh: row.force_refresh, startedAt: Date.now(), workerToken: token,
+    });
+  } catch {
+    console.warn('[recommendations] worker could not claim a run');
+  } finally {
+    if (heartbeat) clearInterval(heartbeat);
+    workerBusy = false;
   }
 }
 
@@ -307,9 +347,7 @@ router.post('/', authenticate, workLimiter, validate({ body: createRunSchema }),
   const { resumeId, idempotencyKey, forceRefresh = false } = req.body;
   try {
     const resume = await pool.query(
-      `SELECT * FROM resumes 
-       WHERE (id=$1 OR (user_id=$2 AND parent_resume_id IS NULL AND job_id IS NULL)) AND user_id=$2 
-       ORDER BY (parent_resume_id IS NULL AND job_id IS NULL) DESC, created_at DESC LIMIT 1`,
+      'SELECT * FROM resumes WHERE id=$1 AND user_id=$2',
       [resumeId, userId]
     );
     if (!resume.rows[0]) return res.status(404).json({ success: false, message: 'Resume not found' });
@@ -334,13 +372,12 @@ router.post('/', authenticate, workLimiter, validate({ body: createRunSchema }),
       const previous = await pool.query('SELECT * FROM recommendation_runs WHERE user_id=$1 AND idempotency_key=$2', [userId, idempotencyKey]);
       if (previous.rows[0]) {
         const prior = previous.rows[0];
+        if (prior.resume_id !== resumeId) return res.status(409).json({success:false,code:'STALE_IDEMPOTENCY_KEY',message:'Use a new idempotency key for a different résumé'});
         const reusable = prior.status === 'completed' && recommendationCacheValid(prior,rankerVersion,PROFILE_VERSION,preferences.daysPosted ?? 30,new Date(),forceRefresh) && await cachedRowsCurrent(prior.id,preferences);
         if (!reusable && prior.status === 'completed') return res.status(409).json({success:false,code:'STALE_IDEMPOTENCY_KEY',message:'Use a new idempotency key for a refreshed run'});
         return res.status(prior.status === 'completed' ? 200 : 202).json({ success: reusable, runId: prior.id, persisted: reusable, status: prior.status, returnedCount: prior.returned_count, ...recommendationDiagnostics(prior), recommendations: reusable ? await results(prior.id, 0, 20) : [] });
       }
     }
-    // A process restart leaves rows stuck in 'running'; reap them so polling can never wedge.
-    await pool.query(`UPDATE recommendation_runs SET status='failed',completed_at=now(),error_code='RUN_ABANDONED' WHERE status='running' AND created_at < now() - interval '15 minutes'`).catch(() => undefined);
     // The same search already in flight: hand back that run instead of starting a
     // second pipeline against the same providers and embedding endpoint.
     if (!forceRefresh) {
@@ -351,14 +388,14 @@ router.post('/', authenticate, workLimiter, validate({ body: createRunSchema }),
       if (inFlight.rows[0]) return res.status(202).json({ success: true, persisted: true, alreadyRunning: true, runId: inFlight.rows[0].id, status: 'running' });
     }
     const runId = crypto.randomUUID();
-    const inserted = await pool.query(`INSERT INTO recommendation_runs (id,user_id,resume_id,preferences_snapshot_json,ranker_version,profile_version,status,idempotency_key)
-      VALUES ($1,$2,$3,$4,$5,$6,'running',$7) ON CONFLICT (user_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id`, [runId,userId,resumeId,JSON.stringify(preferences),rankerVersion,PROFILE_VERSION,idempotencyKey ?? null]);
+    const inserted = await pool.query(`INSERT INTO recommendation_runs (id,user_id,resume_id,preferences_snapshot_json,ranker_version,profile_version,status,idempotency_key,resume_sha256,force_refresh)
+      VALUES ($1,$2,$3,$4,$5,$6,'running',$7,$8,$9) ON CONFLICT (user_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id`, [runId,userId,resumeId,JSON.stringify(preferences),rankerVersion,PROFILE_VERSION,idempotencyKey ?? null,resume.rows[0].sha256,forceRefresh]);
     if (!inserted.rows.length) {
-      const prior = await pool.query('SELECT id,status,returned_count FROM recommendation_runs WHERE user_id=$1 AND idempotency_key=$2', [userId,idempotencyKey]);
+      const prior = await pool.query('SELECT id,resume_id,status,returned_count FROM recommendation_runs WHERE user_id=$1 AND idempotency_key=$2', [userId,idempotencyKey]);
+      if (prior.rows[0].resume_id !== resumeId) return res.status(409).json({success:false,code:'STALE_IDEMPOTENCY_KEY',message:'Use a new idempotency key for a different résumé'});
       return res.status(202).json({ success: false, persisted: false, runId: prior.rows[0].id, status: prior.rows[0].status, recommendations: [] });
     }
-    // Respond first: the pipeline below must never hold the HTTP connection open.
-    setImmediate(() => { void executeRecommendationRun({ runId, userId, resumeId, preferences, forceRefresh, startedAt: Date.now() }); });
+    setImmediate(() => void processRecommendationRuns());
     return res.status(202).json({ success: true, persisted: true, runId, status: 'running' });
   } catch {
     console.error('[recommendations] run could not be started');
@@ -372,7 +409,8 @@ router.get('/:id',authenticate,async (req:any,res) => {
   try {
     const run = await pool.query('SELECT * FROM recommendation_runs WHERE id=$1 AND user_id=$2',[req.params.id,req.user.id]);
     if (!run.rows[0]) return res.status(404).json({success:false,message:'Run not found'});
-    res.json({success:true,run:run.rows[0]});
+    const { worker_token, lease_until, ...publicRun } = run.rows[0];
+    res.json({success:true,run:publicRun});
   } catch (err) {
     console.warn(`[recommendations] run status lookup failed: ${(err as Error)?.message}`);
     res.status(503).json({ success:false, code:'DB_BUSY', message:'Database is busy, retry shortly' });

@@ -428,8 +428,8 @@ describe('Challenger Stress Suite: UI State & User Interaction', () => {
     });
   });
 
-  describe('3. Score Propagation to JobDetail and JobCard', () => {
-    test('accepting suggestion updates both JobDetail hero score and active JobCard badge in real time', async () => {
+  describe('3. Original and tailored scores', () => {
+    test('accepting a suggestion preserves the original match and shows the tailored score change', async () => {
       api.get = (async (url: string) => {
         if (url === '/resumes') {
           return { data: { resumes: [{ id: 'res-prop-1', fileName: 'PropResume.pdf' }] } };
@@ -533,12 +533,12 @@ describe('Challenger Stress Suite: UI State & User Interaction', () => {
       acceptBtn?.click();
       await sleep(350);
 
-      // Verify real-time score propagation to BOTH JobCard and JobDetail
+      // The original match remains tied to the résumé used for the run.
       const updatedCardBadge = container.querySelector('.fit-badge p')?.textContent?.trim();
       const updatedDetailScore = container.querySelector('.job-detail__score p')?.textContent?.trim();
 
-      expect(updatedCardBadge).toBe('84%');
-      expect(updatedDetailScore).toBe('84%');
+      expect(updatedCardBadge).toBe('62%');
+      expect(updatedDetailScore).toBe('62%');
 
       // Verify score delta banner shows ATS (+21 pts) and Semantic (+22%)
       expect(container.textContent).toContain('+21 pts');

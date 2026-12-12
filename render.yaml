@@ -97,6 +97,8 @@ services:
         sync: false
       - key: AWS_SAGEMAKER_ENDPOINT_NAME
         sync: false
+      - key: LOCAL_EMBEDDING_FALLBACK
+        sync: false
       - key: EMBEDDING_MODEL_ID
         value: anass1209/resume-job-matcher-all-MiniLM-L6-v2
       # Cache-scope pin: without this, modelRevision is null, embedCached never

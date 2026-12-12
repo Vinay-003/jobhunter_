@@ -52,8 +52,9 @@ export async function createSession(userId: string, userAgent?: string): Promise
 export async function verifySession(token: string): Promise<SessionRow | null> {
   const tokenHash = hashToken(token);
   const { rows } = await pool.query<SessionRow>(
-    `SELECT id, user_id, token_hash, expires_at, revoked_at, last_used_at
-     FROM sessions WHERE token_hash = $1 LIMIT 1`,
+    `SELECT s.id, s.user_id, s.token_hash, s.expires_at, s.revoked_at, s.last_used_at
+     FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = $1 AND u.verified IS TRUE LIMIT 1`,
     [tokenHash],
   );
   const row = rows[0] ?? null;

@@ -23,6 +23,7 @@ const loginSchema = z.object({
 
 const verifyOtpSchema = z.object({
   email: z.string().email(),
+  password: z.string().min(8).max(72).optional(),
   otp: z.string().regex(/^\d{6}$/, 'Must be a 6-digit code'),
   purpose: z.enum(['verification', 'login']).optional(),
 });
@@ -38,26 +39,11 @@ router.post('/signup', validate({ body: signupSchema }), async (req, res) => {
   const displayName = (display_name || username || '').trim();
   const userName = (username || displayName).trim();
   try {
-    let exists;
-    try {
-      exists = await pool.query('SELECT id, verified FROM users WHERE email=$1 OR username=$2 LIMIT 1', [normalizedEmail, userName]);
-    } catch (e: any) {
-      if (e.code === '42703') { // column username does not exist -> V2 schema
-        exists = await pool.query('SELECT id, verified FROM users WHERE email=$1 LIMIT 1', [normalizedEmail]);
-      } else throw e;
-    }
-
+    const exists = await pool.query('SELECT id, verified FROM users WHERE email=$1 LIMIT 1', [normalizedEmail]);
     if (exists.rows.length) {
-      const existingUser = exists.rows[0];
-      if (existingUser.verified) {
-        return res.status(400).json({ success: false, message: 'User already exists with this email or username' });
+      if (exists.rows[0].verified) {
+        return res.status(400).json({ success: false, message: 'User already exists with this email' });
       }
-      // If user exists but is unverified, update credentials and re-issue OTP
-      const hash = await bcrypt.hash(password, 10);
-      await pool.query(
-        'UPDATE users SET password_hash = $1, display_name = $2, verified = false WHERE id = $3',
-        [hash, displayName, existingUser.id]
-      );
       try {
         await issueOtp(normalizedEmail, 'verification');
       } catch (err: any) {
@@ -135,8 +121,9 @@ router.post('/login', validate({ body: loginSchema }), async (req, res) => {
     const ok = await bcrypt.compare(password, user.password_hash);
     if (!ok) return res.status(401).json({ success: false, message: 'Invalid credentials' });
 
-    // Direct login session creation - credentials verified via password
-    await pool.query('UPDATE users SET last_login=CURRENT_TIMESTAMP, verified=true WHERE id=$1', [user.id]).catch(() => {});
+    if (!user.verified) {
+      return res.status(403).json({ success: false, code: 'EMAIL_VERIFICATION_REQUIRED', message: 'Verify your email before signing in.' });
+    }
     const { token } = await Session.createSession(String(user.id), req.headers['user-agent']);
     Session.setSessionCookie(res, token);
     res.json({
@@ -157,25 +144,32 @@ router.post('/login', validate({ body: loginSchema }), async (req, res) => {
 });
 
 router.post('/verify-otp', validate({ body: verifyOtpSchema }), async (req, res) => {
-  const { email, otp, purpose } = req.body;
+  const { email, otp, purpose = 'verification', password } = req.body;
   const normalizedEmail = String(email).trim().toLowerCase();
 
   try {
-    const verified = await consumeOtp(normalizedEmail, otp, purpose);
+    const account = await pool.query('SELECT * FROM users WHERE email = $1', [normalizedEmail]);
+    const user = account.rows[0];
+    if (!user || (purpose === 'login' ? !user.verified : user.verified)) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired verification code' });
+    }
+    if (purpose === 'verification' && (!password || Buffer.byteLength(password) > 72)) {
+      return res.status(400).json({ success: false, message: 'Choose a password between 8 and 72 UTF-8 bytes.' });
+    }
+    const verified = await consumeOtp(normalizedEmail, otp, purpose, async client => {
+      if (purpose === 'verification') {
+        const hash = await bcrypt.hash(password, 10);
+        const updated = await client.query(
+          'UPDATE users SET verified=true, password_hash=$1 WHERE id=$2 AND verified=false',
+          [hash, user.id]
+        );
+        if (!updated.rowCount) throw new Error('Account verification state changed');
+      }
+    });
     if (!verified) {
       return res.status(400).json({ success: false, message: 'Invalid or expired verification code' });
     }
 
-    // Mark user verified
-    await pool.query('UPDATE users SET verified = true WHERE email = $1', [normalizedEmail]);
-
-    const r = await pool.query('SELECT * FROM users WHERE email = $1', [normalizedEmail]);
-    if (!r.rows.length) {
-      return res.status(404).json({ success: false, message: 'User not found' });
-    }
-    const user = r.rows[0];
-
-    await pool.query('UPDATE users SET last_login=CURRENT_TIMESTAMP WHERE id=$1', [user.id]).catch(() => {});
     const { token } = await Session.createSession(String(user.id), req.headers['user-agent']);
     Session.setSessionCookie(res, token);
 
@@ -207,7 +201,10 @@ router.post('/resend-otp', validate({ body: resendOtpSchema }), async (req, res)
     }
 
     const defaultPurpose = r.rows[0].verified ? 'login' : 'verification';
-    await issueOtp(normalizedEmail, purpose || defaultPurpose);
+    if (purpose && purpose !== defaultPurpose) {
+      return res.json({ success: true, message: 'If eligible, a verification code was sent to your email' });
+    }
+    await issueOtp(normalizedEmail, defaultPurpose);
     return res.json({ success: true, message: 'Verification code sent to your email' });
   } catch (err: any) {
     if (err.message === 'OTP_RATE_LIMIT') {

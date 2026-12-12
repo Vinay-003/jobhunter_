@@ -15,8 +15,14 @@ export function retrievalPlan(providers: string[], locations: string[], queries:
   const result: RetrievalStep[] = [];
   const seen = new Set<string>();
   const add = (step: RetrievalStep) => { const key = JSON.stringify(step); if (!seen.has(key) && result.length < 18) { seen.add(key); result.push(step); } };
-  // Round one deliberately covers every title before any provider goes deeper.
   const activeProviders = providers.filter(p => providerCapabilities[p]);
+  const locationProvider = activeProviders.find(p => providerCapabilities[p].locations);
+  // Reserve first-page searches across locations before additional variants.
+  if (locationProvider && terms.length && places.length > 1) {
+    for (const [index, location] of places.entries()) {
+      add({ provider: locationProvider, keywords: terms[index % terms.length], location, page: 1 });
+    }
+  }
   for (const keywords of terms) for (const provider of activeProviders) {
     const capability = providerCapabilities[provider];
     const location = capability.locations ? places[0] : '';

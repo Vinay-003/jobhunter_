@@ -47,16 +47,17 @@ function AppShellSkeleton() {
 // SessionGuard / PublicOnly both consume AuthProvider (single source of truth —
 // Issue 3 fix 3: no more per-guard /auth/session calls or /latest-resume fallback).
 function SessionGuard({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
+  const { user, loading, error, refresh } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
-    if (!loading && !user) navigate('/login', { replace: true });
-  }, [loading, user, navigate]);
+    if (!loading && !user && !error) navigate('/login', { replace: true });
+  }, [loading, user, error, navigate]);
 
   // Keep authenticated forms mounted during a profile/session refresh so their
   // pending edits and save confirmation survive. Initial auth still blocks.
   if (loading && !user) return <AppShellSkeleton />;
+  if (!user && error) return <main className="workspace-page"><h1>Could not check your session</h1><p role="alert">{error}</p><button className="button button--primary" onClick={() => void refresh()}>Try again</button></main>;
   if (!user) return null;
   return <>{children}</>;
 }
@@ -100,7 +101,7 @@ export const router = createBrowserRouter([{
     path: '/verify-email',
     element: (
       <PublicOnly>
-        <LoginPage />
+        <SignupPage />
       </PublicOnly>
     ),
   },

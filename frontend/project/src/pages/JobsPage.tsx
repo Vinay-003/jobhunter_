@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useEffect, type MouseEvent, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api, { getApiErrorMessage } from '../lib/api';
 import { displayValue, safeText } from '../lib/display';
@@ -166,7 +166,7 @@ function mapRecommendation(raw: RawRecommendation): Job {
   };
 }
 
-function JobCard({ job, active, onSelect }: { job: Job; active: boolean; onSelect: () => void }) {
+function JobCard({ job, active, onSelect }: { job: Job; active: boolean; onSelect: (event: MouseEvent<HTMLButtonElement>) => void }) {
   const score = scoreOf(job);
   return (
     <button
@@ -213,24 +213,18 @@ function JobCard({ job, active, onSelect }: { job: Job; active: boolean; onSelec
 
 function JobDetail({
   job,
+  runId,
   selectedResume,
   onRecheck,
   onReportClosed,
   checking,
-  onScoreUpdate,
 }: {
   job: Job;
+  runId?: string;
   selectedResume?: string;
   onRecheck?: () => void;
   onReportClosed?: () => void;
   checking?: boolean;
-  onScoreUpdate?: (
-    jobId: string,
-    updatedAtsScore: number,
-    updatedSemanticScore: number,
-    updatedBreakdown?: Record<string, number> | BreakdownItem[] | null,
-    updatedScoreDetails?: ScoreDetails | null
-  ) => void;
 }) {
   const [showFullDesc, setShowFullDesc] = useState(false);
   const [isTailoring, setIsTailoring] = useState(false);
@@ -241,16 +235,16 @@ function JobDetail({
   const description = safeText(job.snippet ?? job.description);
   const reasons = job.recommendationReasons ?? [];
   const breakdown = job.breakdown ?? [];
+  const jobId = String(job.id ?? job.jobId ?? '');
 
   useEffect(() => {
-    const jId = String(job.id ?? (job as any).jobId ?? '');
-    if (!selectedResume || !jId) {
+    if (!selectedResume || !jobId) {
       setInlineSuggestions([]);
       return;
     }
     let active = true;
     setLoadingSuggestions(true);
-    fetchJobSuggestions(selectedResume, jId)
+    fetchJobSuggestions(selectedResume, jobId, runId)
       .then((res) => {
         if (active && res?.suggestions) {
           setInlineSuggestions(res.suggestions);
@@ -266,7 +260,7 @@ function JobDetail({
     return () => {
       active = false;
     };
-  }, [selectedResume, job.id, (job as any).jobId]);
+  }, [selectedResume, jobId, runId]);
 
   return (
     <div className="job-detail space-y-5">
@@ -300,13 +294,15 @@ function JobDetail({
               // Backend sends raw points per category (skill 30 / semantic 25 /
               // role 15 / seniority 15 / domain 10 / location 5). Never treat
               // small point values as 0-1 fractions (roleTitle=1 showed as 100).
-              const max = BREAKDOWN_MAX[item.label] ?? 100;
-              const shown = Math.round(item.value);
+              const component = job.scoreDetails?.components?.find(entry => entry.key === item.label);
+              const max = component?.maxPoints ?? BREAKDOWN_MAX[item.label] ?? 100;
+              const shown = component?.points ?? item.value;
               const pct = max > 0 ? Math.max(4, Math.min(100, (shown / max) * 100)) : 4;
               return (
                  <div key={`${item.label}-${index}`} className="jobs-breakdown__row">
-                  <div className="flex items-center justify-between gap-3"><span className="truncate text-[10px] capitalize text-slate-500">{item.label.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}</span><span className="text-[11px] font-semibold text-slate-300">{shown}<span className="text-slate-600">/{max}</span></span></div>
-                   <div className="mt-2 h-1 overflow-hidden rounded-full jobs-meter"><div className="h-full rounded-full" style={{ width: `${pct}%` }} /></div>
+                  <div className="flex items-center justify-between gap-3"><span className="truncate text-[10px] capitalize text-slate-500">{component?.label ?? item.label.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}</span><span className="text-[11px] font-semibold text-slate-300">{shown}<span className="text-slate-600">/{max}</span></span></div>
+                   {component?.reason && <p className="mt-1 text-xs">{component.reason}</p>}
+                  <div className="mt-2 h-1 overflow-hidden rounded-full jobs-meter"><div className="h-full rounded-full" style={{ width: `${pct}%` }} /></div>
                 </div>
               );
             })}
@@ -562,12 +558,11 @@ function JobDetail({
           <ResumeTailorStudio
             resumeId={selectedResume}
             jobId={String(job.id ?? job.jobId)}
+            runId={runId}
             jobTitle={displayValue(job.title) || 'Role'}
             companyName={displayValue(job.company) || ''}
             initialSuggestions={inlineSuggestions}
-            onScoreUpdated={(ats, semantic, breakdown, scoreDetails) => {
-              onScoreUpdate?.(String(job.id ?? job.jobId), ats, semantic, breakdown, scoreDetails);
-            }}
+
             onClose={() => setIsTailoring(false)}
           />
         </div>
@@ -605,40 +600,13 @@ export default function JobsPage() {
   const [searchText, setSearchText] = useState('');
   const [listLocation, setListLocation] = useState('');
   const [mobileDetail, setMobileDetail] = useState(false);
+  const mobileBackRef = useRef<HTMLButtonElement>(null);
+  const returnToJob = useRef<HTMLButtonElement | null>(null);
   const [prefs, setPrefs] = useState({ targetRole: '', location: 'India', minScore: 40, workMode: '', keywords: '', daysPosted: '7' });
   const [targetRoles, setTargetRoles] = useState<string[]>([]);
   const [roleDiscovery, setRoleDiscovery] = useState<any>(null);
   const [roleDiscoveryError, setRoleDiscoveryError] = useState('');
 
-  const handleScoreUpdate = useCallback((
-    jobId: string,
-    _updatedAts: number,
-    updatedSemantic: number,
-    updatedBreakdown?: Record<string, number> | BreakdownItem[] | null,
-    updatedScoreDetails?: ScoreDetails | null
-  ) => {
-    setJobs((prevJobs) =>
-      prevJobs.map((job) => {
-        const id = String(job.id ?? job.jobId);
-        if (id === jobId) {
-          let mappedBreakdown = job.breakdown;
-          if (updatedBreakdown) {
-            mappedBreakdown = Array.isArray(updatedBreakdown)
-              ? updatedBreakdown
-              : Object.entries(updatedBreakdown).map(([label, value]) => ({ label, value: Number(value) }));
-          }
-          return {
-            ...job,
-            fitScore: updatedSemantic,
-            matchScore: updatedSemantic,
-            breakdown: mappedBreakdown,
-            scoreDetails: updatedScoreDetails ?? job.scoreDetails,
-          };
-        }
-        return job;
-      })
-    );
-  }, []);
   const [lastRunDiagnostics, setLastRunDiagnostics] = useState<any>({});
   const [includeUnknownDates, setIncludeUnknownDates] = useState(true);
   const [verifiedOpenOnly, setVerifiedOpenOnly] = useState(false);
@@ -682,7 +650,7 @@ export default function JobsPage() {
          setPrefs((current) => ({
           ...current,
            targetRole: current.targetRole || roles?.[0] || '',
-            location: locations?.[0] || current.location || 'India',
+            location: locations?.join('; ') || current.location || 'India',
           workMode: (preferences?.work_modes ?? preferences?.workModes ?? []).join(','),
          }));
          if (roles?.length) { setTargetRoles(roles.slice(0, 3)); manualRoles.current=true; }
@@ -914,7 +882,7 @@ export default function JobsPage() {
 
       {showFilters && (
         <section className="jobs-filter-panel" aria-label="Search preferences">
-          <div className="mb-4 flex items-center justify-between"><div className="flex items-center gap-2 text-xs font-semibold text-stone-300"><Filter size={14} className="text-amber-300" /> Search profile</div><button onClick={() => setShowFilters(false)} className="rounded-lg p-1.5 text-stone-500 hover:bg-white/5 hover:text-white"><X size={14} /></button></div>
+          <div className="mb-4 flex items-center justify-between"><div className="flex items-center gap-2 text-xs font-semibold text-stone-300"><Filter size={14} className="text-amber-300" /> Search profile</div><button onClick={() => setShowFilters(false)} aria-label="Close search preferences" className="rounded-lg p-1.5 text-stone-500 hover:bg-white/5 hover:text-white"><X size={14} /></button></div>
           {/* Dedicated full-width Target Roles & AI Discovery Card */}
           <div className="target-roles-card rounded-xl border p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1083,7 +1051,8 @@ export default function JobsPage() {
         </section>
       )}
 
-       {error && <div role="alert" className="rounded-2xl border border-rose-400/15 bg-rose-400/[0.05] p-4 text-xs text-rose-200">{typeof error === 'string' ? error : JSON.stringify(error)}</div>}
+       {jobs.some(job => job.scoreDetails?.semanticStatus === 'keyword-only') && <p role="status" className="text-sm text-amber-300">Some matches use keyword evidence only because semantic scoring was unavailable.</p>}
+      {error && <div role="alert" className="rounded-2xl border border-rose-400/15 bg-rose-400/[0.05] p-4 text-xs text-rose-200">{typeof error === 'string' ? error : JSON.stringify(error)}</div>}
        {resumeLoadError && <div role="alert">Could not load your resumes: {resumeLoadError} <button type="button" className="jh-button-ghost" onClick={() => setResumeReload(value => value + 1)}>Retry loading resumes</button></div>}
       {showFilters&&<label className="block text-xs text-slate-400" htmlFor="job-unknown-locations"><input id="job-unknown-locations" name="job-unknown-locations" type="checkbox" checked={includeUnknownLocations} onChange={e=>setIncludeUnknownLocations(e.target.checked)}/> Include jobs with unverified applicant location (may not accept applications from your country)</label>}
        {(runId || sources.length > 0 || Object.keys(rejectedReasons).length > 0) && <details className="jobs-diagnostics"><summary>Search coverage and provider details {sources.some(s => String(s.status).toLowerCase().includes('error')) ? '· some providers had issues' : ''}</summary><div className="jobs-diagnostics__body"><p>These are the results loaded from this search. Provider availability and exclusions can affect coverage.</p>{sources.length > 0 ? <div className="mt-1 space-y-1">{sources.map((source, index) => <p key={`${displayValue(source.provider)}-${index}`} className="break-words"><strong>{displayValue(source.provider) || 'Provider unavailable'}</strong>: {displayValue(source.status) || 'status unavailable'} · {source.cacheHit === undefined ? 'cache unknown' : `cache ${displayValue(source.cacheHit)}`} · fetched {source.fetchedCount === undefined ? 'unknown' : displayValue(source.fetchedCount)}{displayValue(source.location) ? ` · ${displayValue(source.location)}` : ''}{displayValue(source.page) ? ` · page ${displayValue(source.page)}` : ''}{displayValue(source.fallbackReason) ? ` · fallback: ${displayValue(source.fallbackReason)}` : ''}{displayValue(source.errorCode) ? ` · error: ${displayValue(source.errorCode)}` : ''}</p>)}</div> : <p>Sources unavailable.</p>}{Object.keys(rejectedReasons).length > 0 && <p>Excluded: {Object.entries(rejectedReasons).map(([reason, count]) => `${displayValue(reason)} (${count})`).join(', ')}</p>}{lastRunDiagnostics.queries?.length ? <details><summary>Queries used ({lastRunDiagnostics.queries.length})</summary><pre>{JSON.stringify(lastRunDiagnostics.queries, null, 2)}</pre></details> : null}</div></details>}
@@ -1150,10 +1119,14 @@ export default function JobsPage() {
                    key={jId || `${job.title}-${job.company}-${index}`}
                    job={job}
                    active={isActive}
-                   onSelect={() => {
+                   onSelect={event => {
+                     returnToJob.current = event.currentTarget;
                      setSelectedJobId(jId);
                      setSelectedIndex(index);
                      setMobileDetail(true);
+                     requestAnimationFrame(() => {
+                       if (mobileBackRef.current?.offsetParent) mobileBackRef.current.focus();
+                     });
                    }}
                  />
                );
@@ -1161,15 +1134,15 @@ export default function JobsPage() {
              {nextOffset !== null && <button className="jh-button-ghost mt-4 w-full" disabled={loadingMore} onClick={loadMore}>{loadingMore ? 'Loading…' : `Load more (${jobs.length} of ${total})`}</button>}
            </div>
 
-           <div className="jobs-detail-rail"><button className="jobs-back" onClick={()=>setMobileDetail(false)}>← All matches</button>
+           <div className="jobs-detail-rail"><button ref={mobileBackRef} className="jobs-back" onClick={() => { setMobileDetail(false); requestAnimationFrame(() => returnToJob.current?.focus()); }}>← All matches</button>
              {selected ? (
                 <JobDetail
                   job={selected}
+                  runId={runId ?? undefined}
                   selectedResume={selectedResume}
                   onRecheck={recheckAvailability}
                   onReportClosed={reportClosed}
                   checking={checkingAvailability}
-                  onScoreUpdate={handleScoreUpdate}
                 />
               ) : (
                 <div className="py-20 text-center text-sm text-slate-600">Select a job to inspect its match report.</div>

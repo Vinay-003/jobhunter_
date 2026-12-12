@@ -117,6 +117,7 @@ export class AwsSageMakerEmbeddingProvider implements EmbeddingProvider {
       }
 
       const dim = vectors[0]?.length ?? this.dimension;
+      if (dim !== this.dimension) throw new Error('Unexpected SageMaker embedding dimension');
       validateVectors(vectors, texts.length, dim);
       return { vectors, modelId: this.modelId, dimension: dim };
     } catch (err: any) {

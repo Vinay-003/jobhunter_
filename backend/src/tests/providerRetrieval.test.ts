@@ -21,7 +21,15 @@ test('source envelope distinguishes empty, fallback, error and cached responses'
 
 test('bounded plan covers every location before extra keyword variants', () => {
   const plan = retrievalPlan(['jooble'], ['Toronto', 'Berlin', 'Paris'], ['Engineer', 'Developer', 'Architect'], 50);
-  expect(plan.slice(0, 3).map(step => step.location)).toEqual(['Toronto', 'Toronto', 'Toronto']);
+  expect(plan.slice(0, 3).map(step => step.location)).toEqual(['Toronto', 'Berlin', 'Paris']);
   expect(plan.slice(0, 3).every(step => step.page === 1)).toBe(true);
   expect(plan.every(step => step.page >= 1 && step.page <= 3)).toBe(true);
+});
+
+test('the 15-call execution budget covers three locations and titles', () => {
+  const places = ['India', 'Canada', 'United Kingdom'];
+  const terms = ['Frontend Engineer', 'Backend Engineer', 'Data Scientist'];
+  const firstWave = retrievalPlan(['jooble', 'adzuna', 'jobspipe', 'remotive', 'arbeitnow'], places, terms).slice(0, 15);
+  for (const location of places) expect(firstWave.some(step => step.location === location)).toBe(true);
+  for (const keywords of terms) expect(firstWave.some(step => step.keywords === keywords)).toBe(true);
 });

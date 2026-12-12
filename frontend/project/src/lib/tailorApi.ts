@@ -23,6 +23,7 @@ export interface ScoreDelta {
 }
 
 export interface ApplySuggestionPayload {
+  runId?: string;
   suggestionId: string;
   acceptedText: string;
   section: string;
@@ -97,11 +98,12 @@ export interface ExistingTailoredResumeResponse {
  */
 export async function fetchJobSuggestions(
   resumeId: string,
-  jobId: string
+  jobId: string,
+  runId?: string
 ): Promise<FetchSuggestionsResponse> {
   const response = await api.post<FetchSuggestionsResponse>(
     `/resumes/${encodeURIComponent(resumeId)}/tailor/${encodeURIComponent(jobId)}/suggestions`,
-    {}
+    { runId }
   );
   return response.data;
 }
