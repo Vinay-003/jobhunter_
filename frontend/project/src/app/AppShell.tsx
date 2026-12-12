@@ -70,7 +70,7 @@ export default function AppShell() {
   return <div className="app-shell">
     {logoutError && <Toast tone="error">Could not sign out: {logoutError}</Toast>}
     <aside className={`sidebar ${mobileOpen ? 'sidebar--open' : ''}`} aria-label="Workspace navigation">
-      <div className="sidebar__top"><Logo/><button ref={closeRef} type="button" className="sidebar__close" onClick={() => setMobileOpen(false)} aria-label="Close navigation"><Icon name="close"/></button></div>
+      <div className="sidebar__top"><Logo to="/app/ats" onClick={() => setMobileOpen(false)}/><button ref={closeRef} type="button" className="sidebar__close" onClick={() => setMobileOpen(false)} aria-label="Close navigation"><Icon name="close"/></button></div>
       <div className="sidebar__label">Workspace</div>
       <nav className="sidebar__nav" aria-label="Main navigation">{nav.map(item => <NavLink key={item.to} to={item.to} onClick={() => setMobileOpen(false)} className={`nav-item ${active(item.to) ? 'nav-item--active' : ''}`}><span className="nav-item__icon"><Icon name={item.icon} size={17}/></span><span><b>{item.label}</b><small>{item.hint}</small></span>{active(item.to) && <i/>}</NavLink>)}</nav>
       <div className="sidebar__footer"><div className="sidebar__user"><span>{initials(displayName)}</span><div><b>{displayName}</b><small>{user?.email || 'Signed in'}</small></div></div><button type="button" className="text-button" onClick={signOut}>Sign out</button></div>

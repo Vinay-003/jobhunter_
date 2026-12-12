@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, type RefObject, type PointerEvent as ReactP
 import Icon from '../components/Icon';
 import { Button, Eyebrow, Logo, ScoreRing, Tag, ThemeToggle } from '../components/UI';
 import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '../features/auth/AuthContext';
 import DragReturn from '../components/DragReturn';
 
 const clamp = (value: number, min = 0, max = 1) => Math.max(min, Math.min(max, value));
@@ -11,12 +12,12 @@ const smooth = (from: number, to: number, value: number) => {
   return t * t * (3 - 2 * t);
 };
 
-function Header() {
+function Header({ signedIn, checkingSession }: { signedIn: boolean; checkingSession: boolean }) {
   return (
     <header className="marketing-nav wrap">
       <Logo />
       <nav><a href="#product">Product</a><a href="#how">How it works</a><a href="#privacy">Privacy</a></nav>
-      <div className="marketing-nav__actions"><ThemeToggle compact/><Link to="/login" className="nav-login">Sign in</Link><Link to="/signup" className="button button--small button--primary">Analyze my resume <Icon name="arrow" size={14}/></Link></div>
+      <div className="marketing-nav__actions"><ThemeToggle compact/>{signedIn ? <Link to="/app/profile">Profile</Link> : !checkingSession && <Link to="/login" className="nav-login">Sign in</Link>}<Link to={signedIn ? '/app/ats' : '/signup'} className="button button--small button--primary">{signedIn ? 'Open workspace' : 'Analyze my resume'} <Icon name="arrow" size={14}/></Link></div>
     </header>
   );
 }
@@ -155,7 +156,7 @@ function HeroVisual() {
   );
 }
 
-function LandingStory() {
+function LandingStory({ workspacePath }: { workspacePath: string }) {
   const storyRef = useRef<HTMLDivElement>(null);
   const firstScene = useRef<HTMLDivElement>(null);
   const secondScene = useRef<HTMLDivElement>(null);
@@ -292,7 +293,7 @@ function LandingStory() {
 
         <section className="story-scene story-scene--sample" id="sample" ref={sceneRefs[2]}>
           <div className="sample-section wrap">
-            <div className="sample-copy"><Eyebrow>Report, not a vibe</Eyebrow><h2>Know what to fix before you apply.</h2><p>Your report leads with the score, then the top actions, then evidence. Detailed scoring rules stay available without drowning the main experience.</p><ul><li><Icon name="check"/> Three priority actions before eight categories</li><li><Icon name="check"/> Evidence tied back to resume content</li><li><Icon name="check"/> Progressive disclosure instead of card overload</li></ul><Link to="/signup" className="inline-link">Create your own report <Icon name="arrow" size={15}/></Link></div>
+            <div className="sample-copy"><Eyebrow>Report, not a vibe</Eyebrow><h2>Know what to fix before you apply.</h2><p>Your report leads with the score, then the top actions, then evidence. Detailed scoring rules stay available without drowning the main experience.</p><ul><li><Icon name="check"/> Three priority actions before eight categories</li><li><Icon name="check"/> Evidence tied back to resume content</li><li><Icon name="check"/> Progressive disclosure instead of card overload</li></ul><Link to={workspacePath} className="inline-link">Create your own report <Icon name="arrow" size={15}/></Link></div>
             <DragReturn className="sample-report-drag" label="Sample Resume Health report">
               <div className="sample-report">
                 <div className="sample-report__head"><div><small>ILLUSTRATIVE RESUME HEALTH</small><h3>Good foundation</h3><p>Strong structure. Improve measurable impact.</p></div><ScoreRing value={78} size={140}/></div>
@@ -309,6 +310,8 @@ function LandingStory() {
 }
 
 export default function Landing() {
+  const { user, loading } = useAuth();
+  const workspacePath = user ? '/app/ats' : '/signup';
   const navigate = useNavigate();
   const pageRef = useRef<HTMLDivElement>(null);
   const heroRef = useRef<HTMLDivElement>(null);
@@ -317,24 +320,24 @@ export default function Landing() {
 
   return (
     <div className="marketing-page" ref={pageRef}>
-      <div className="noise"/><Header />
+      <div className="noise"/><Header signedIn={!!user} checkingSession={loading} />
       <section className="hero wrap" ref={heroRef}>
         <div className="hero-copy reveal">
           <Eyebrow>Explainable resume intelligence</Eyebrow>
           <h1>Your resume isn’t a number.<br/><span>See what’s holding it back.</span></h1>
           <p>Upload once. Get a transparent 100-point Resume Health diagnostic. Then independently compare your evidence against roles you actually want.</p>
-          <div className="hero-actions"><Button icon="arrow" onClick={() => navigate('/signup')}>Analyze my resume</Button><a href="#sample" className="button button--ghost">See sample report</a></div>
+          <div className="hero-actions"><Button icon="arrow" onClick={() => navigate(workspacePath)}>Analyze my resume</Button><a href="#sample" className="button button--ghost">See sample report</a></div>
           <div className="trust-row"><span><Icon name="lock" size={14}/> Private storage</span><span><Icon name="shield" size={14}/> Explainable scoring</span><span><Icon name="spark" size={14}/> No guessed ATS fit</span></div>
         </div>
         <HeroVisual />
       </section>
 
-      <LandingStory />
+      <LandingStory workspacePath={workspacePath} />
 
       <section id="privacy" className="privacy-band landing-reveal"><div className="wrap privacy-band__inner"><div><Eyebrow>Private by default</Eyebrow><h2>Your career data should not feel public.</h2></div><div className="privacy-points"><article><Icon name="lock"/><h3>Private storage</h3><p>Resume files live in private storage, not public URLs.</p></article><article><Icon name="shield"/><h3>PII-aware processing</h3><p>Sensitive identity fields stay out of semantic job matching.</p></article><article><Icon name="target"/><h3>Explainable score</h3><p>Generic Resume Health remains deterministic and inspectable.</p></article></div></div></section>
 
-      <section className="final-cta wrap landing-reveal"><div className="final-cta__glow"/><Eyebrow>Ready when you are</Eyebrow><h2>Your next application should<br/>start with evidence.</h2><p>Build your Resume Health report, fix the highest-impact gaps, then match with intention.</p><Button icon="arrow" onClick={() => navigate('/signup')}>Create my report</Button></section>
-      <footer className="marketing-footer wrap landing-reveal"><Logo/><p>Explainable resume intelligence for focused job search.</p><div><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><Link to="/login">Sign in</Link></div><small>© 2026 JobHunter</small></footer>
+      <section className="final-cta wrap landing-reveal"><div className="final-cta__glow"/><Eyebrow>Ready when you are</Eyebrow><h2>Your next application should<br/>start with evidence.</h2><p>Build your Resume Health report, fix the highest-impact gaps, then match with intention.</p><Button icon="arrow" onClick={() => navigate(workspacePath)}>Create my report</Button></section>
+      <footer className="marketing-footer wrap landing-reveal"><Logo/><p>Explainable resume intelligence for focused job search.</p><div><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link>{user ? <Link to="/app/profile">Profile</Link> : !loading && <Link to="/login">Sign in</Link>}</div><small>© 2026 JobHunter</small></footer>
     </div>
   );
 }
