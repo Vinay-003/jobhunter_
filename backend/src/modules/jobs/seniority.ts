@@ -13,6 +13,7 @@ export function normalizeSeniority(value: string | null | undefined): CanonicalS
 
 /** Extract a candidate-tenure year range from one line of text. Moved here from jdParser so detection and parsing share the exact same rule. */
 export function yearRequirement(text: string): { min: number | null; max: number | null } {
+  text = text.replace(/(\d)\s+\+/g, '$1+');
   // Only professional-tenure labels are evidence. Do not interpret company age,
   // product age, or arbitrary "3-6 months" durations as candidate experience.
   if (!/\b(?:experience|exp\.?|professional|industry|engineering)\b/i.test(text) || /\b(?:company|business|founded|established|since)\b/i.test(text)) return { min: null, max: null };

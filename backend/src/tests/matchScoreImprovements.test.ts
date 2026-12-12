@@ -127,7 +127,7 @@ Required:
     expect(result.breakdown.seniority).toBe(8);
   });
 
-  test('unstructured job descriptions earn semantic similarity points against resume chunks', async () => {
+  test('unstructured job descriptions do not claim responsibility coverage', async () => {
     const unformattedJd = `We are looking for a backend developer interested in Node.js, Express.js, REST APIs, and PostgreSQL. The developer will work closely with engineering teams to develop and maintain backend services.`;
 
     const [result] = await rankJobsBatch(studentProfile(), [makeJob('Backend Developer', unformattedJd)], {
@@ -142,8 +142,8 @@ Required:
       },
     });
 
-    expect(result.breakdown.responsibilitySemantic).toBeGreaterThanOrEqual(15);
-    expect(result.evidence.some(e => e.includes('Job description semantic alignment'))).toBe(true);
+    expect(result.breakdown.responsibilitySemantic).toBe(0);
+    expect(result.evidence.some(e => e.includes('No explicit responsibilities'))).toBe(true);
   });
 
   test('semantic similarity cannot verify an unrelated degree', async () => {

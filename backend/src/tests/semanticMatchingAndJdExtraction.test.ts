@@ -134,8 +134,10 @@ Required Skills:
 
     expect(ranked.matchedSkills).toContain('Node.js');
     expect(ranked.matchedSkills).toContain('PostgreSQL');
-    expect(ranked.missingSkills).toContain('NestJS');
-    expect(ranked.missingSkills).toContain('Docker');
+    expect(ranked.missingSkills).toEqual([]);
+    expect(ranked.scoreDetails?.skillEvidence).toEqual(expect.arrayContaining([
+      { skill: 'NestJS', source: 'unverified' }, { skill: 'Docker', source: 'unverified' },
+    ]));
   });
 
   test('semantic skill matching requires a resume mention — unrelated labels stay unverified', async () => {

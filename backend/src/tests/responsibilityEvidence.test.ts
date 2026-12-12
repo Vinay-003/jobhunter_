@@ -1,0 +1,63 @@
+import { expect, test } from 'bun:test';
+import { responsibilityMatches, responsibilityPoints } from '../modules/matching/responsibilityEvidence.js';
+
+test('the same action without the required technology provides no evidence', () => {
+  const [match] = responsibilityMatches(
+    ['Build Java APIs using microservices'],
+    ['Built Java APIs using FastAPI', 'Built JavaScript APIs using microservices'],
+    () => 1,
+  );
+  expect(match).toMatchObject({ supported: false, evidence: null, rawCosine: 0 });
+});
+
+test('one applicable bullet can support separate duties when it contains evidence for both', () => {
+  const text = 'Built PostgreSQL reporting pipelines and tested PostgreSQL queries.';
+  const rows = responsibilityMatches(
+    ['Build PostgreSQL reporting pipelines.', 'Test PostgreSQL queries.', ' test PostgreSQL queries  ', ''],
+    [text, text, ''],
+    () => .63,
+  );
+  expect(rows.map(r => [r.supported, r.rawCosine, r.evidence])).toEqual([[true,.63,text],[true,.63,text]]);
+  expect(responsibilityPoints(rows)).toBe(25);
+  expect(responsibilityPoints([])).toBe(0);
+});
+
+test('prefer specific overlapping evidence over a higher cosine on generic evidence', () => {
+  const strong = 'Created forecasting pipelines for inventory replenishment';
+  const weak = 'Built inventory alerts';
+  const [row] = responsibilityMatches(['Create inventory forecasting pipelines'], [weak, strong], text => text === weak ? .95 : .65);
+  expect(row.evidence).toBe(strong);
+  expect(row.rawCosine).toBe(.65);
+});
+
+test('one shared detail needs corroboration and a different action still fails', () => {
+  const [exact, weak, unrelated] = responsibilityMatches(
+    ['Build invoice alerts', 'Build inventory forecasts', 'Document invoice alerts'],
+    ['Built invoice alerts', 'Built inventory tracking'],
+    () => null,
+  );
+  expect(exact).toMatchObject({ supported: true, rawCosine: 0 });
+  expect(weak.supported).toBe(false);
+  expect(unrelated.supported).toBe(false);
+  expect(responsibilityPoints([exact, weak, unrelated])).toBe(8);
+});
+
+
+test('strong similarity plus a generic word does not show error recovery', () => {
+  const [row] = responsibilityMatches(
+    ['Build error recovery with retries, skips, alerts or pauses depending on failure mode.'],
+    ['Built a web app with three language modes.'],
+    () => .99,
+  );
+  expect(row.supported).toBe(false);
+});
+
+
+test('data pipelines cannot stand in for computer vision model deployment', () => {
+  const [row] = responsibilityMatches(
+    ['Integrate computer vision and deep learning inference models into production backend pipelines.'],
+    ['Integrated reporting pipelines into production backend applications.'],
+    () => .93,
+  );
+  expect(row.supported).toBe(false);
+});

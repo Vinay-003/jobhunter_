@@ -355,7 +355,7 @@ router.post('/', authenticate, workLimiter, validate({ body: createRunSchema }),
     const preferences = effectivePreferences(saved.rows[0], req.body);
     // A normal page visit reuses the persisted report. Only an explicit refresh
     // is allowed to spend provider/API/embedding work again.
-    if (!forceRefresh) {
+    if (!forceRefresh && !idempotencyKey) {
       const cachedRun = await pool.query(
         `SELECT id,status,returned_count,completed_at,ranker_version,profile_version,provider_status_json,query_plan_json,preferences_snapshot_json FROM recommendation_runs
           WHERE user_id=$1 AND resume_id=$2 AND status='completed'
@@ -369,18 +369,21 @@ router.post('/', authenticate, workLimiter, validate({ body: createRunSchema }),
       }
     }
     if (idempotencyKey) {
-      const previous = await pool.query('SELECT * FROM recommendation_runs WHERE user_id=$1 AND idempotency_key=$2', [userId, idempotencyKey]);
+      const previous = await pool.query(`SELECT *,
+        (preferences_snapshot_json=$3::jsonb AND force_refresh=$4) AS same_request
+        FROM recommendation_runs WHERE user_id=$1 AND idempotency_key=$2`,
+        [userId, idempotencyKey, JSON.stringify(preferences), forceRefresh]);
       if (previous.rows[0]) {
         const prior = previous.rows[0];
-        if (prior.resume_id !== resumeId) return res.status(409).json({success:false,code:'STALE_IDEMPOTENCY_KEY',message:'Use a new idempotency key for a different résumé'});
-        const reusable = prior.status === 'completed' && recommendationCacheValid(prior,rankerVersion,PROFILE_VERSION,preferences.daysPosted ?? 30,new Date(),forceRefresh) && await cachedRowsCurrent(prior.id,preferences);
+        if (prior.resume_id !== resumeId || !prior.same_request) return res.status(409).json({success:false,code:'STALE_IDEMPOTENCY_KEY',message:'Use a new idempotency key for a different search'});
+        const reusable = prior.status === 'completed' && recommendationCacheValid(prior,rankerVersion,PROFILE_VERSION,preferences.daysPosted ?? 30) && await cachedRowsCurrent(prior.id,preferences);
         if (!reusable && prior.status === 'completed') return res.status(409).json({success:false,code:'STALE_IDEMPOTENCY_KEY',message:'Use a new idempotency key for a refreshed run'});
         return res.status(prior.status === 'completed' ? 200 : 202).json({ success: reusable, runId: prior.id, persisted: reusable, status: prior.status, returnedCount: prior.returned_count, ...recommendationDiagnostics(prior), recommendations: reusable ? await results(prior.id, 0, 20) : [] });
       }
     }
     // The same search already in flight: hand back that run instead of starting a
     // second pipeline against the same providers and embedding endpoint.
-    if (!forceRefresh) {
+    if (!forceRefresh && !idempotencyKey) {
       const inFlight = await pool.query(
         `SELECT id FROM recommendation_runs WHERE user_id=$1 AND resume_id=$2 AND status='running' AND preferences_snapshot_json=$3::jsonb ORDER BY created_at DESC LIMIT 1`,
         [userId, resumeId, JSON.stringify(preferences)],
@@ -391,8 +394,10 @@ router.post('/', authenticate, workLimiter, validate({ body: createRunSchema }),
     const inserted = await pool.query(`INSERT INTO recommendation_runs (id,user_id,resume_id,preferences_snapshot_json,ranker_version,profile_version,status,idempotency_key,resume_sha256,force_refresh)
       VALUES ($1,$2,$3,$4,$5,$6,'running',$7,$8,$9) ON CONFLICT (user_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id`, [runId,userId,resumeId,JSON.stringify(preferences),rankerVersion,PROFILE_VERSION,idempotencyKey ?? null,resume.rows[0].sha256,forceRefresh]);
     if (!inserted.rows.length) {
-      const prior = await pool.query('SELECT id,resume_id,status,returned_count FROM recommendation_runs WHERE user_id=$1 AND idempotency_key=$2', [userId,idempotencyKey]);
-      if (prior.rows[0].resume_id !== resumeId) return res.status(409).json({success:false,code:'STALE_IDEMPOTENCY_KEY',message:'Use a new idempotency key for a different résumé'});
+      const prior = await pool.query(`SELECT id,status,returned_count FROM recommendation_runs
+        WHERE user_id=$1 AND idempotency_key=$2 AND resume_id=$3 AND preferences_snapshot_json=$4::jsonb AND force_refresh=$5`,
+        [userId,idempotencyKey,resumeId,JSON.stringify(preferences),forceRefresh]);
+      if (!prior.rows[0]) return res.status(409).json({success:false,code:'STALE_IDEMPOTENCY_KEY',message:'Use a new idempotency key for a different search'});
       return res.status(202).json({ success: false, persisted: false, runId: prior.rows[0].id, status: prior.rows[0].status, recommendations: [] });
     }
     setImmediate(() => void processRecommendationRuns());
