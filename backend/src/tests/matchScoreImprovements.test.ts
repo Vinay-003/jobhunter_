@@ -79,10 +79,10 @@ Required Skills & Qualifications:
     });
 
     expect(result.breakdown.domainEducation).toBe(10);
-    expect(result.evidence).toContain('Degree in progress/pursuing meets early-career or internship qualification');
+    expect(result.evidence).toContain('The listing accepts a degree in progress in the stated field');
   });
 
-  test('student gets 7/10 soft credit for holding technical education when job has no degree requirement', async () => {
+  test('no education points are awarded when the job has no degree requirement', async () => {
     const startupJd = `Title: Full Stack Developer
 Responsibilities:
 - Build React interfaces and Node.js backend.
@@ -101,8 +101,8 @@ Required:
       },
     });
 
-    expect(result.breakdown.domainEducation).toBe(7);
-    expect(result.evidence).toContain('Candidate holds relevant technical education; no strict degree requirement stated');
+    expect(result.breakdown.domainEducation).toBe(0);
+    expect(result.evidence).toContain('No explicit degree requirement identified');
   });
 
   test('role title without explicit seniority (e.g. Full Stack Developer) gets 8/15 baseline points instead of 0', async () => {
@@ -146,10 +146,10 @@ Required:
     expect(result.evidence.some(e => e.includes('Job description semantic alignment'))).toBe(true);
   });
 
-  test('semantic vector similarity directly scores education when embedding vectors are available', async () => {
+  test('semantic similarity cannot verify an unrelated degree', async () => {
     const jd = `Job Title: Backend Developer Intern
 Education Requirements:
-Pursuing B.Tech / B.E. in Computer Science or Information Technology.
+Completed bachelor degree in Nursing required.
 Required:
 Node.js, PostgreSQL`;
 
@@ -168,8 +168,8 @@ Node.js, PostgreSQL`;
       },
     });
 
-    expect(result.breakdown.domainEducation).toBe(10);
-    expect(result.evidence.some(e => e.includes('semantic alignment'))).toBe(true);
+    expect(result.breakdown.domainEducation).toBe(0);
+    expect(result.evidence).toContain('Required degree or field not evidenced');
   });
 
   test('semantically supported skills are recognized and awarded credit', async () => {

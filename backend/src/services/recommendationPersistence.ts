@@ -8,7 +8,7 @@ export function recommendationCacheValid(run: any, ranker: string, profile: stri
 
 export function recommendationSnapshot(job: any) {
   return { title:job.title, company:job.company, location:job.location, description:job.description,
-    descriptionQuality:job.descriptionQuality ?? 'unknown', url:job.url, salary:job.salary,
+    descriptionQuality:job.descriptionQuality ?? 'unknown', url:job.url, salary:job.salary, providerSkills:job.providerSkills ?? [],
     workMode:job.workMode, postedAt:job.postedAt, source:job.source, provenance:job.provenance,
     availability:job.availability, updatedAt:job.updatedAt, firstSeenAt:job.firstSeenAt,
     lastFetchedAt:job.lastFetchedAt, dateSource:job.dateSource, foundByTitles:job.foundByTitles ?? [],

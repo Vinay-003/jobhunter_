@@ -185,15 +185,15 @@ export async function downloadFile(ref: StorageRef): Promise<Buffer> {
 }
 
 export async function deleteFile(ref: StorageRef): Promise<void> {
-  if (ref.bucket !== 'local' && hasSupabase()) {
+  if (ref.bucket !== 'local') {
+    if (!hasSupabase()) throw new Error('Supabase storage is unavailable');
     const client = (await getSupabaseClient()) as {
       storage: { from: (b: string) => { remove: (paths: string[]) => Promise<{ error: unknown }> } };
     } | null;
-    if (client) {
-      const { error } = await client.storage.from(ref.bucket).remove([ref.path]);
-      if (!error) return;
-      console.warn('[supabaseStorage] Supabase delete failed, trying local fallback:', (error as { message?: string }).message ?? error);
-    }
+    if (!client) throw new Error('Supabase storage client is unavailable');
+    const { error } = await client.storage.from(ref.bucket).remove([ref.path]);
+    if (error) throw new Error('Supabase storage delete failed');
+    return;
   }
   const base = localUploadsDir();
   const fullPath = path.join(base, ref.path);

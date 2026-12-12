@@ -9,7 +9,7 @@ import { getApiErrorMessage } from '../lib/api';
 
 export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { login, signup, verifyOtp, resendOtp } = useAuth();
 
   const [step, setStep] = useState<'credentials' | 'otp'>('credentials');
@@ -60,7 +60,7 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
       }
       setLoading(true);
       try {
-        await verifyOtp(email, trimmedOtp, mode === 'login' ? 'login' : 'verification');
+        await verifyOtp(email, trimmedOtp, mode === 'login' ? 'login' : 'verification', mode === 'signup' ? password : undefined);
         navigate('/app/ats', { replace: true });
       } catch (err) {
         setError(getApiErrorMessage(err));
@@ -89,6 +89,7 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
       if (mode === 'signup') {
         const res = await signup(username, email, password);
         if (res.requiresVerification) {
+          setSearchParams({ email }, { replace: true });
           setStep('otp');
           setCountdown(60);
           setInfoMessage('Verification code sent to your email.');
@@ -100,7 +101,11 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
         navigate('/app/ats', { replace: true });
       }
     } catch (err) {
-      setError(getApiErrorMessage(err));
+      if (mode === 'login' && (err as { details?: { code?: string } })?.details?.code === 'EMAIL_VERIFICATION_REQUIRED') {
+        navigate(`/verify-email?email=${encodeURIComponent(email)}`);
+      } else {
+        setError(getApiErrorMessage(err));
+      }
     } finally {
       setLoading(false);
     }
@@ -166,10 +171,14 @@ export default function PublicAuth({ mode }: { mode: 'login' | 'signup' }) {
                     </div>
                   </label>
 
+                  {mode === 'signup' && <label>
+                    <span>Set your password</span>
+                    <div className="field"><input type="password" autoComplete="new-password" minLength={8} maxLength={72} required value={password} onChange={event => setPassword(event.target.value)} /></div>
+                  </label>}
                   {infoMessage && <p className="auth-message" role="status">{infoMessage}</p>}
                   {error && <p className="auth-message auth-message--error" role="alert">{error}</p>}
 
-                  <Button className="auth-submit" icon="arrow" type="submit" disabled={loading || otp.length < 6}>
+                  <Button className="auth-submit" icon="arrow" type="submit" disabled={loading || otp.length < 6 || (mode === 'signup' && password.length < 8)}>
                     {loading ? 'Verifying…' : 'Verify & Continue'}
                   </Button>
                 </form>

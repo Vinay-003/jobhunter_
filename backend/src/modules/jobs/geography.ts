@@ -10,8 +10,12 @@ export function inferCountry(value: string | null | undefined): string | null {
   if (!value) return null;
   const explicit = Object.entries(countries).find(([, aliases]) => aliases.some(a => a.length > 2 && new RegExp(`\\b${a}\\b`, 'i').test(value)));
   if (explicit) return explicit[0];
+  const exactAlias = Object.entries(countries).find(([, aliases]) => aliases.includes(normalizePlace(value)));
+  if (exactAlias) return exactAlias[0];
+  const knownCity = Object.entries(cities).find(([, re]) => re.test(value));
+  if (knownCity) return knownCity[0];
   if (usStates.test(value)) return 'united states';
   if (canadianProvinces.test(value)) return 'canada';
-  return Object.entries(cities).find(([, re]) => re.test(value))?.[0] ?? null;
+  return null;
 }
 export const countryAliases = countries;
