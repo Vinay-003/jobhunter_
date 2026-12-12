@@ -1,18 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
-import { describe, expect, test, beforeEach, mock } from 'bun:test';
-
-// Mock dependencies for happy-dom CJS/ESM interop
-mock.module('buffer-image-size', () => ({
-  default: () => ({ width: 100, height: 100, type: 'png' }),
-}));
-const entities = require(process.env.USERPROFILE + '/.bun/install/cache/entities@9.0.0@@@1/dist/index.js');
-mock.module('entities', () => entities);
-const mime = require(process.env.USERPROFILE + '/.bun/install/cache/whatwg-mimetype@5.0.0@@@1/lib/index.js');
-mock.module('whatwg-mimetype', () => ({ default: mime, MIMEType: mime }));
+import { describe, expect, test, beforeEach } from 'bun:test';
 
 // Setup DOM environment using happy-dom if running outside browser
 if (typeof document === 'undefined') {
-  const { Window } = require(process.env.USERPROFILE + '/.bun/install/cache/happy-dom@21.0.4@@@1/lib/index.js');
+  const { Window } = require('happy-dom');
   const window = new Window({ url: 'http://localhost' });
   for (const key of Object.getOwnPropertyNames(window)) {
     if (!(key in globalThis)) {
