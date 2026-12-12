@@ -18,10 +18,8 @@ services:
     plan: free
     rootDir: backend
     branch: master
-    installCommand: npm ci --include=dev
     buildCommand: npm ci --include=dev && npm run build
-    # Run migrations as an explicit deploy step, never from web-process startup.
-    preDeployCommand: node dist/db/migrate.js
+    # Apply database migrations before merging into master. Render Free has no pre-deploy command.
     startCommand: node dist/server.js
     healthCheckPath: /health
     # Alternative health path (also served): /api/v1/health
@@ -116,29 +114,4 @@ services:
       - key: MERCURY_MODEL
         value: mercury-3
       - key: PYTHON_SERVICE_URL
-        sync: false
-
-  # ---------------------------------------------------------------------------
-  # Frontend — Vite React SPA (static site)
-  # Render requires `type: web` + `runtime: static` for static sites
-  # Static sites cannot have `region` (Render picks automatically)
-  # ---------------------------------------------------------------------------
-  - type: web
-    name: jobhunter
-    runtime: static
-    branch: master
-    rootDir: frontend/project
-    installCommand: npm ci --include=dev
-    buildCommand: npm ci --include=dev && npm run build
-    staticPublishPath: dist
-    # SPA fallback — required for react-router
-    routes:
-      - type: rewrite
-        source: /*
-        destination: /index.html
-    envVars:
-      - key: VITE_API_BASE_URL
-        sync: false
-      # Legacy alias still read by some builds; keep in sync
-      - key: VITE_API_URL
         sync: false
