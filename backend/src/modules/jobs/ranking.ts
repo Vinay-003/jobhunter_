@@ -1,8 +1,9 @@
 import type { ResumeProfile } from '../parsing/resumeProfile.js';
 import type { NormalizedJob } from '../../providers/jobs/JobProvider.js';
 import { normalizeSkill } from '../parsing/skillNormalizer.js';
-import { extractSkills, extractSkillMatches, ambiguousShortWords } from '../parsing/skillExtractor.js';
-import { professionalEvidence, redactProfessionalText } from '../matching/evidenceBuilder.js';
+import { extractSkills } from '../parsing/skillExtractor.js';
+import { professionalEvidence } from '../matching/evidenceBuilder.js';
+import { responsibilityMatches as compareResponsibilities, responsibilityPoints, type ResponsibilityMatch } from '../matching/responsibilityEvidence.js';
 import { parseJd } from '../jd/jdParser.js';
 import { matchJd } from '../jd/matcher.js';
 import { validateVectors } from '../../providers/embeddings/validateVectors.js';
@@ -17,7 +18,7 @@ import { detectSeniority, normalizeSeniority, seniorityPenalty } from './seniori
 import { inferCountry, normalizePlace } from './geography.js';
 import { roleArea, profileRoleAreas } from './roleDiscovery.js';
 
-export const VERSION = '5.1.0';
+export const VERSION = '5.2.0';
 
 export function roleFamily(title: string): 'software' | 'data' | 'other' {
   if (/\b(?:data|analytics|machine learning|ml|ai|artificial intelligence|deep learning|nlp|cv|computer vision|bi|business intelligence|statistician|quantitative)\b/i.test(title)) return 'data';
@@ -56,7 +57,7 @@ export type RankResult = {
   matchedSkills?: string[];
   missingSkills?: string[];
   confidence?: string;
-  scoreDetails?: { relevanceScore: number; seniorityPenalty: number; candidateSeniority: string | null; jobSeniority: string | null; semanticStatus: 'embedded' | 'keyword-only'; responsibilityMatches: Array<{ responsibility: string; evidence: string | null; similarity: number; rawCosine: number; supported: boolean }>; scoreCap: number | null; scoreCapReasons: string[]; skillEvidence: Array<{skill:string;source:'demonstrated'|'declared'|'unverified'}>; components: Array<{key:string;label:string;points:number;maxPoints:number;reason:string}> };
+  scoreDetails?: { relevanceScore: number; seniorityPenalty: number; candidateSeniority: string | null; jobSeniority: string | null; semanticStatus: 'embedded' | 'keyword-only'; responsibilityMatches: ResponsibilityMatch[]; scoreCap: number | null; scoreCapReasons: string[]; skillEvidence: Array<{skill:string;source:'demonstrated'|'declared'|'unverified'}>; components: Array<{key:string;label:string;points:number;maxPoints:number;reason:string}> };
 };
 
 function normalizeSkillSet(skills: string[]): Set<string> {
@@ -109,14 +110,6 @@ function to01(rawCosine: number): number {
   if (rawCosine <= 0.50) return (rawCosine - 0.25) / 0.25 * 0.40;
   return Math.min(1, 0.40 + (rawCosine - 0.50) / 0.40 * 0.60);
 }
-
-// Generic label words that never prove a skill on their own: unrelated labels
-// sharing only these (e.g. "data-warehousing" vs "data engineering") must not match.
-const GENERIC_SKILL_TOKENS = new Set([
-  'data', 'software', 'computer', 'programming', 'development', 'engineering',
-  'technology', 'technologies', 'tools', 'platform', 'platforms', 'systems',
-  'science', 'management', 'solutions',
-]);
 
 /** Chip/label form: drop "(computer programming)" parentheticals and kebab-case, then canonicalize. */
 export function displaySkillLabel(raw: string): string {
@@ -171,10 +164,8 @@ export async function rankJobsBatch(
   // A single short summary vector is too noisy (ranks "Java SWE II" above a
   // matching junior JD); max-over-chunks discriminates correctly.
   if (!jobs.length) return [];
-  const resumeChunks = professionalEvidence({ ...profile, skills: [] });
+  const resumeChunks = professionalEvidence({ ...profile, skills: [] }, false);
   const profileRoles = [...new Set([
-    ...(opts?.preferences?.targetRoles ?? []),
-    ...((profile as any).roleDiscovery?.roles ?? []).map((r: any) => r.title),
     ...profile.experience.map(e => e.title).filter((t): t is string => Boolean(t)),
     ...((profile as any).projects ?? []).map((p: any) => p.title).filter((t: any): t is string => Boolean(t)),
     (profile as any).title ? String((profile as any).title) : null,
@@ -205,21 +196,6 @@ export async function rankJobsBatch(
     }),
   ])];
 
-  // Corpus for the semantic gate below: a job skill is only semantically trusted
-  // when the candidate's own text mentions it — raw label-vs-label embeddings
-  // match unrelated skills ("Azure" vs resume chunks, "data-warehousing" vs
-  // "Data Structures and Algorithms") because unrelated labels cluster at 0.4–0.8.
-  const corpusText = [...resumeChunks, ...candidateSkills].join('\n').toLowerCase();
-  const corpusTokens = new Set(corpusText.replace(/\([^)]*\)/g, ' ').split(/[^a-z0-9+#]+/).filter(Boolean));
-  const resumeMentions = (skill: string): boolean => {
-    const cleaned = skill.replace(/\([^)]*\)/g, ' ').toLowerCase();
-    const tokens = [...new Set(cleaned.split(/[^a-z0-9+#]+/).filter((t) => t.length >= 3 && !GENERIC_SKILL_TOKENS.has(t)))];
-    if (tokens.length) return tokens.some((t) => corpusTokens.has(t));
-    // All-generic label ("data engineering"): only the full phrase counts.
-    const phrase = cleaned.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`\\b${phrase}\\b`).test(corpusText);
-  };
-
   const perJobTexts = jobs.map((job) => {
     const jobText = `${job.title} ${job.description ?? ''}`;
     const parsed = parseJd(`Job title: ${job.title}\n${job.description ?? ''}`);
@@ -234,10 +210,8 @@ export async function rankJobsBatch(
       ...(job.providerSkills ?? []),
       ...extractSkills(jobText.toLowerCase()),
     ].map((s) => s.trim()).filter(Boolean))].slice(0, 20);
-    const jobDescSnippet = redactProfessionalText(job.description ?? job.title).slice(0, 1500);
 
     return {
-      jobDesc: jobDescSnippet,
       title: job.title,
       responsibilities,
       jobSkills,
@@ -249,13 +223,11 @@ export async function rankJobsBatch(
   const resumeGroup = [...new Set([
     ...resumeChunks,
     ...profileRoles,
-    ...candidateSkills,
   ].filter((t): t is string => typeof t === 'string' && Boolean(t.trim())).map((t) => t.trim()))];
 
   const jobGroupLists = perJobTexts.map((entry) => [...new Set([
     entry.title,
-    ...(entry.responsibilities.length ? entry.responsibilities : [entry.jobDesc]),
-    ...entry.jobSkills,
+    ...entry.responsibilities,
   ].filter((t): t is string => typeof t === 'string' && Boolean(t.trim())).map((t) => t.trim()))]);
   // Global safety valve: a 300-job run would otherwise fan out ~6000 vectors
   // (~190 sequential SageMaker invokes). Round-robin across jobs until the cap
@@ -325,12 +297,13 @@ export async function rankJobsBatch(
     }
   }
 
-  const pairScore = (a: string, b: string): number => {
+  const pairCosine = (a: string, b: string): number | null => {
     const va = vec.get(a.trim());
     const vb = vec.get(b.trim());
-    if (!va || !vb) return 0;
-    return to01(cosine(va, vb));
+    if (!va || !vb) return null;
+    return Math.max(-1, Math.min(1, cosine(va, vb)));
   };
+  const pairScore = (a: string, b: string) => to01(pairCosine(a, b) ?? 0);
 
   return jobs.map((job, idx) => {
     const evidence: string[] = [];
@@ -340,195 +313,47 @@ export async function rankJobsBatch(
       evidenceStart = evidence.length;
       return reason || fallback;
     };
-    const { jobDesc, jobSkills, parsed } = perJobTexts[idx];
+    const { jobSkills, parsed } = perJobTexts[idx];
 
-    // 1) Required skill 30 (same as rankJob) + matched/missing lists for UI with semantic support
     let requiredSkillScore = 0;
-    let matchedSkills: string[] = [];
-    let missingSkills: string[] = [];
-    const skillEvidence: NonNullable<RankResult['scoreDetails']>['skillEvidence'] = [];
-    {
-      const demonstrated = normalizeSkillSet([
-        ...((profile as any).demonstratedSkills ?? []),
-        ...experienceSkills,
-      ]);
-      const declared = normalizeSkillSet((profile as any).declaredSkills ?? profile.skills ?? []);
-      const profileSet = normalizeSkillSet([
-        ...(profile.skills ?? []),
-        ...experienceSkills,
-      ]);
-      const structured = parsed.requirementGroups?.some(group => group.confidence >= .7);
-      const display = displaySkillLabel;
-
-      // Evaluate every job skill semantically against candidate skills and resume chunks
-      const semanticallyMatchedSkills: string[] = [];
-      const skillEvidenceMap = new Map<string, { source: 'demonstrated' | 'declared' | 'unverified'; similarity: number }>();
-
-      for (const skill of jobSkills) {
-        const normSkill = normalizeSkill(skill).toLowerCase();
-        let bestSim = 0;
-        let matchedWith: string | null = null;
-        let isFromResumeChunk = false;
-
-        // Direct skill identity check
-        const isDirectSkill = candidateSkills.some(cs => cs.toLowerCase() === skill.toLowerCase() || normalizeSkill(cs).toLowerCase() === normSkill);
-        if (isDirectSkill) {
-          bestSim = 1.0;
-          matchedWith = skill;
-        }
-
-        // Semantic match against all candidate skills
-        if (vec.size && candidateSkills.length && bestSim < 0.95) {
-          for (const cs of candidateSkills) {
-            const sim = pairScore(cs, skill);
-            if (sim > bestSim) {
-              bestSim = sim;
-              matchedWith = cs;
-              isFromResumeChunk = false;
-            }
-          }
-        }
-
-        // Semantic match against candidate resume chunks
-        if (vec.size && resumeChunks.length && bestSim < 0.95) {
-          for (const rc of resumeChunks) {
-            const sim = pairScore(rc, skill);
-            if (sim > bestSim) {
-              bestSim = sim;
-              matchedWith = rc;
-              isFromResumeChunk = true;
-            }
-          }
-        }
-
-        // Matched if direct identity, or strong semantic similarity (raw cosine
-        // >= 0.70) AND the resume actually mentions the skill. Similarity alone
-        // matches unrelated labels — that's how Azure/data-warehousing appeared.
-        const isMatched = isDirectSkill || (bestSim >= 0.70 && resumeMentions(skill));
-        if (isMatched) {
-          semanticallyMatchedSkills.push(skill);
-        }
-
-        let source: 'demonstrated' | 'declared' | 'unverified' = 'unverified';
-        if (isMatched) {
-          if (isFromResumeChunk || demonstrated.has(normSkill)) {
-            source = 'demonstrated';
-          } else if (matchedWith) {
-            const normMatched = normalizeSkill(matchedWith).toLowerCase();
-            source = demonstrated.has(normMatched) ? 'demonstrated' : declared.has(normMatched) ? 'declared' : 'unverified';
-          } else {
-            source = demonstrated.has(normSkill) ? 'demonstrated' : declared.has(normSkill) ? 'declared' : 'unverified';
-          }
-        }
-
-        skillEvidenceMap.set(normSkill, { source, similarity: bestSim });
-      }
-
-      const effectiveSkills = [...new Set([...profile.skills, ...semanticallyMatchedSkills])];
-      const effectiveProfile: ResumeProfile = semanticallyMatchedSkills.length ? {
-        ...profile,
-        skills: effectiveSkills,
-        skillsNormalized: effectiveSkills.map(normalizeSkill),
-      } : profile;
-
-      if (structured) {
-        const match = matchJd(effectiveProfile, parsed);
-        requiredSkillScore = Math.round((match.overallScore / 100) * (job.descriptionQuality === 'full' ? 30 : 18));
-        matchedSkills = [...new Set([...match.matchedRequired, ...match.matchedPreferred, ...semanticallyMatchedSkills].map(s => normalizeSkill(s)))];
-        missingSkills = match.missingRequired
-          .filter(s => !semanticallyMatchedSkills.some(sup => normalizeSkill(sup).toLowerCase() === normalizeSkill(s).toLowerCase()))
-          .map(s => normalizeSkill(s));
-        [...new Set([...matchedSkills, ...missingSkills])].forEach(skill => {
-          const norm = normalizeSkill(skill).toLowerCase();
-          const ev = skillEvidenceMap.get(norm);
-          const src = ev?.source ?? (demonstrated.has(norm) ? 'demonstrated' : declared.has(norm) ? 'declared' : 'unverified');
-          skillEvidence.push({ skill: display(skill), source: src });
-        });
-        const semanticCount = semanticallyMatchedSkills.filter(s => !candidateSkills.some(cs => normalizeSkill(cs).toLowerCase() === normalizeSkill(s).toLowerCase())).length;
-        evidence.push(`Structured requirement coverage ${Math.round(match.requiredCoverage * 100)}%${semanticCount ? ` (${semanticCount} via semantic alignment)` : ''}; alternatives are grouped`);
-      } else if (jobSkills.length === 0) {
-        requiredSkillScore = 0;
-        evidence.push('Requirements unavailable; no skill points inferred');
-      } else if (jobSkills.length <= 2) {
-        matchedSkills = semanticallyMatchedSkills.map(display);
-        missingSkills = jobSkills.filter(s => !semanticallyMatchedSkills.includes(s)).map(display);
-        requiredSkillScore = Math.round(semanticallyMatchedSkills.length / jobSkills.length * 15);
-        evidence.push(`Only ${jobSkills.length} skill signal${jobSkills.length === 1 ? '' : 's'} (${semanticallyMatchedSkills.length} matched); limited evidence`);
-      } else {
-        matchedSkills = semanticallyMatchedSkills.map(display);
-        missingSkills = jobSkills.filter(s => !semanticallyMatchedSkills.includes(s)).map(display);
-        const hasStructuredGroups = Boolean(parsed.requirementGroups && parsed.requirementGroups.length > 0);
-        const maxSkill = hasStructuredGroups ? (job.descriptionQuality === 'full' ? 30 : 18) : 18;
-        requiredSkillScore = Math.round((semanticallyMatchedSkills.length / jobSkills.length) * maxSkill);
-        const semanticCount = semanticallyMatchedSkills.filter(s => !candidateSkills.some(cs => normalizeSkill(cs).toLowerCase() === normalizeSkill(s).toLowerCase())).length;
-        evidence.push(`Skill coverage ${semanticallyMatchedSkills.length}/${jobSkills.length}${semanticCount ? ` (${semanticCount} via semantic alignment)` : ''}${!hasStructuredGroups ? ' (unstructured JD)' : ''}`);
-      }
+    let matchedSkills: string[];
+    let missingSkills: string[];
+    const demonstrated = normalizeSkillSet([...(profile.demonstratedSkills ?? []), ...experienceSkills]);
+    const declared = normalizeSkillSet([...(profile.declaredSkills ?? profile.skills), ...candidateSkills]);
+    const structured = parsed.requirementGroups?.some(group => group.required && group.confidence >= .7);
+    if (structured) {
+      const skills = [...new Set(candidateSkills)];
+      const match = matchJd({ ...profile, skills, skillsNormalized: skills.map(normalizeSkill) }, parsed);
+      requiredSkillScore = Math.round(match.requiredCoverage * (job.descriptionQuality === 'full' ? 30 : 18));
+      matchedSkills = [...match.matchedRequired, ...match.matchedPreferred];
+      missingSkills = match.missingRequired;
+      const groups = match.requiredGroups ?? [];
+      const matchedGroups = groups.filter(group => group.present).length;
+      evidence.push(`Required skill groups ${matchedGroups}/${groups.length} matched; alternatives are grouped`);
+    } else {
+      matchedSkills = jobSkills.filter(skill => declared.has(normalizeSkill(skill).toLowerCase()));
+      missingSkills = [];
+      const ceiling = jobSkills.length > 2 ? 18 : 15;
+      requiredSkillScore = jobSkills.length ? Math.round(matchedSkills.length / jobSkills.length * ceiling) : 0;
+      evidence.push(jobSkills.length
+        ? `Listed skill signals ${matchedSkills.length}/${jobSkills.length} matched; required skills unverified`
+        : 'Requirements unavailable; no skill points inferred');
     }
-
+    const displayedMatches = new Set(matchedSkills.map(displaySkillLabel));
+    const skillEvidence: NonNullable<RankResult['scoreDetails']>['skillEvidence'] = [...new Set(
+      [...matchedSkills, ...missingSkills, ...(structured ? [] : jobSkills)].map(displaySkillLabel)
+    )].map(skill => {
+      const norm = normalizeSkill(skill).toLowerCase();
+      return { skill, source: !displayedMatches.has(skill) ? 'unverified' : demonstrated.has(norm) ? 'demonstrated' : 'declared' };
+    });
     const skillReason = categoryReason('No requirement evidence');
 
-    // 2) Responsibility semantic 25 (best resume chunk vs job, from batch vectors)
-    let responsibilitySemantic = 0;
-    const responsibilityMatches: NonNullable<RankResult['scoreDetails']>['responsibilityMatches'] = [];
-    {
-      const responsibilities = perJobTexts[idx].responsibilities;
-      for (const responsibility of responsibilities) {
-        // Round-robin embed cap can truncate this text: without a vector every
-        // pairScore is 0, which would wrongly count as "unsupported" and drag
-        // coverage down. Skip only when vectors exist but this one is missing.
-        if (vec.size && !vec.has(responsibility.trim())) continue;
-        let best = 0, bestChunk: string | null = null;
-        for (const rc of resumeChunks) {
-          const s = pairScore(rc, responsibility);
-          if (s > best) { best = s; bestChunk = rc.slice(0, 140); }
-        }
-        const rawCosine = best ? Math.max(-1, Math.min(1, best * .6 + .35)) : 0;
-        const supported = Boolean(bestChunk && (best >= 0.40 || rawCosine >= 0.48));
-        responsibilityMatches.push({ responsibility: responsibility.slice(0, 180), evidence: supported ? bestChunk : null, similarity: best, rawCosine, supported });
-      }
-      if (responsibilityMatches.length) {
-        const supported = responsibilityMatches.filter(r => r.supported).length;
-        const total = responsibilityMatches.length;
-        if (supported === 0) {
-          responsibilitySemantic = 0;
-        } else if (supported === total) {
-          responsibilitySemantic = 25;
-        } else {
-          // Continuous per-responsibility scoring: combines coverage validation (50%)
-          // and similarity depth (50%) so improvements on each bullet register responsively.
-          const totalPoints = responsibilityMatches.reduce((sum, r) => {
-            if (!r.supported && r.similarity < 0.25) return sum;
-            const depth = Math.min(1, Math.max(0, (r.similarity - 0.20) / 0.45));
-            const itemVal = (r.supported ? 0.50 : 0.15) + (depth * 0.50);
-            return sum + Math.min(1, itemVal);
-          }, 0);
-          const scoreRatio = total > 0 ? totalPoints / total : 0;
-          responsibilitySemantic = Math.min(25, Math.round(scoreRatio * 25));
-        }
-        evidence.push(vec.size ? `Responsibility coverage ${supported}/${responsibilityMatches.length} via ${modelId}` : 'Keyword-only fallback; semantic responsibility evidence unavailable');
-      } else if (vec.size && resumeChunks.length) {
-        // Unstructured JD or snippet: compute semantic similarity directly between resume chunks and jobDesc
-        const scoredChunks = resumeChunks.map(rc => ({ rc, score: pairScore(rc, jobDesc) })).sort((a, b) => b.score - a.score);
-        const top = scoredChunks.slice(0, 3);
-        const avg = top.length ? top.reduce((sum, item) => sum + item.score, 0) / top.length : 0;
-        const effectiveAvg = Math.min(1, Math.max(0, avg / 0.55));
-        responsibilitySemantic = Math.round(effectiveAvg * 25);
-        const topChunk = scoredChunks[0];
-        const rawCosine = topChunk ? Math.max(-1, Math.min(1, topChunk.score * .6 + .35)) : 0;
-        const supported = Boolean(topChunk && (topChunk.score >= 0.30 || rawCosine >= 0.40));
-        responsibilityMatches.push({
-          responsibility: `Job description scope & responsibilities (${job.title || 'Role'})`,
-          evidence: supported && topChunk ? topChunk.rc.slice(0, 140) : null,
-          similarity: topChunk ? topChunk.score : 0,
-          rawCosine,
-          supported,
-        });
-        evidence.push(`Job description semantic alignment: ${Math.round(avg * 100)}% via ${modelId}`);
-      } else {
-        evidence.push('Semantic responsibility evidence unavailable');
-      }
-    }
-
+    const responsibilityMatches = compareResponsibilities(perJobTexts[idx].responsibilities, resumeChunks, pairCosine);
+    const responsibilitySemantic = responsibilityPoints(responsibilityMatches);
+    const supported = responsibilityMatches.filter(match => match.supported).length;
+    evidence.push(responsibilityMatches.length
+      ? `Responsibility evidence ${supported}/${responsibilityMatches.length} supported`
+      : 'No explicit responsibilities available to verify');
     const responsibilityReason = categoryReason('No responsibility evidence');
 
     // 3) Role/title 15 — Semantic alignment between demonstrated roles & job title
@@ -541,8 +366,9 @@ export async function rankJobsBatch(
       const isDirectMatch = profileRoles.some(r => {
         if (!r || typeof r !== 'string') return false;
         const rL = r.toLowerCase();
-        return titleLower.includes(rL) || rL.includes(titleLower) ||
-          rL.split(/\s+/).filter(w => w.length > 3).every(w => titleLower.includes(w));
+        const words = rL.split(/\W+/).filter(w => w.length > 3);
+        return Boolean(titleLower) && (titleLower.includes(rL) || rL.includes(titleLower)
+          || (words.length > 0 && words.every(word => titleLower.includes(word))));
       });
 
       let maxRoleSim = 0;
@@ -574,6 +400,11 @@ export async function rankJobsBatch(
         roleTitle = !compatible || !targeted ? 0 : actual === 'generic' ? 9 : 15;
       }
 
+      const unsupportedSpecialization = extractSkills(jobTitleSafe).filter(skill => !demonstrated.has(normalizeSkill(skill).toLowerCase()));
+      if (unsupportedSpecialization.length && roleTitle > 10) {
+        roleTitle = 10;
+        evidence.push(`Role specialization unverified: ${unsupportedSpecialization.join(', ')}`);
+      }
       const roleLabel = roleArea(jobTitleSafe);
       evidence.push(`Role ${roleLabel}: ${roleTitle ? `supported by candidate profile${maxRoleSim >= 0.30 ? ` (${Math.round(maxRoleSim * 100)}% semantic alignment)` : ''}` : 'specialization not demonstrated or outside target roles'}`);
     }
@@ -589,7 +420,15 @@ export async function rankJobsBatch(
       (typeof (profile as any).employmentYears === 'number' && (profile as any).employmentYears >= 2);
     {
       const seniorityOrder = ['intern', 'entry', 'mid', 'senior', 'principal'];
-      if (!profileSen || !jobSen) {
+      const expectedYears = parsed.minYears ?? null;
+      const recordedYears = /\b(?:industry|professional|full[- ]?time)\b/i.test(job.description ?? '')
+        ? profile.employmentYears ?? (profile.internshipYears != null ? 0 : null)
+        : profile.totalExperienceYears ?? null;
+      if (expectedYears !== null && (recordedYears === null || recordedYears < expectedYears)) {
+        evidence.push(recordedYears === null
+          ? `Listing asks for ${expectedYears}+ years; relevant experience duration unverified`
+          : `Listing asks for ${expectedYears}+ years; résumé shows ${recordedYears}`);
+      } else if (!profileSen || !jobSen) {
         // When job seniority is unspecified (e.g. general "Full Stack Developer"):
         // Award moderate fit points (8/15) rather than 0
         seniority = !profileSen ? 0 : 8;
@@ -633,7 +472,7 @@ export async function rankJobsBatch(
     let domainEducation = 0;
     {
       const degreeClause = (job.description ?? '').split(/[\n;!?]+/).find(line =>
-        /\b(?:degree|bachelor|master|doctorate|ph\.?d|b\.?tech|bca|mca)\b/i.test(line) &&
+        /\b(?:degree|bachelor|master(?:'s)? degree|doctorate|ph\.?d|b\.?tech|b\.?e|bca|mca)\b/i.test(line) &&
         !/\b(?:no (?:formal )?degree|degree (?:is )?not required|without a degree)\b/i.test(line));
       if (degreeClause) {
         const level = (text: string) =>
@@ -708,7 +547,6 @@ export async function rankJobsBatch(
     const thin = !job.description || job.description.length < 120 || !resumeChunks.length;
      if (thin) { scoreCap=Math.min(scoreCap??100,55);fitScore = Math.min(fitScore, scoreCap); scoreCapReasons.push('Thin job or profile evidence caps score at 55'); }
      matchedSkills=[...new Set(matchedSkills.map(displaySkillLabel))];missingSkills=[...new Set(missingSkills.map(displaySkillLabel))];
-     if(!skillEvidence.length) for(const skill of [...matchedSkills,...missingSkills]) skillEvidence.push({skill,source:normalizeSkillSet((profile as any).demonstratedSkills??[]).has(skill.toLowerCase())?'demonstrated':normalizeSkillSet((profile as any).declaredSkills??profile.skills).has(skill.toLowerCase())?'declared':'unverified'});
      const components = [
        {key:'requiredSkill',label:'Required skills',points:requiredSkillScore,maxPoints:30,reason:skillReason},
        {key:'responsibilitySemantic',label:'Responsibilities',points:responsibilitySemantic,maxPoints:25,reason:responsibilityReason},

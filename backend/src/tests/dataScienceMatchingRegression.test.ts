@@ -151,6 +151,7 @@ Responsibilities:
       },
     });
 
-    expect(result.breakdown.responsibilitySemantic).toBeGreaterThanOrEqual(20);
+    expect(result.breakdown.responsibilitySemantic).toBe(17);
+    expect(result.scoreDetails?.responsibilityMatches.map(item => item.supported)).toEqual([true, true, false]);
   });
 });

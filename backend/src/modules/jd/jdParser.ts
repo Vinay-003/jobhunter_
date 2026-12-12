@@ -21,7 +21,7 @@ function heading(line: string): 'required' | 'preferred' | 'responsibilities' | 
     .replace(/^\d+[.)]\s*/, '').trim();
   const classified = HEADINGS.find(([pattern]) => pattern.test(normalized));
   if (classified) return classified[1];
-  if (/^#{1,6}\s/.test(line) || /^(?:benefits|about us|role overview|overview|company|location|compensation|education|application process|who we are|job details|application question\(s\))$/i.test(normalized)) return 'other';
+  if (/^#{1,6}\s/.test(line) || /^(?:benefits|non.technical requirements|about us|role overview|overview|company|location|compensation|education|application process|who we are|job details|application question\(s\))$/i.test(normalized)) return 'other';
   return null;
 }
 export function parseJd(jdText: string): ParsedJobDescription {
