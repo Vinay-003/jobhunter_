@@ -18,7 +18,7 @@ import { detectSeniority, normalizeSeniority, seniorityPenalty } from './seniori
 import { inferCountry, normalizePlace } from './geography.js';
 import { roleArea, profileRoleAreas } from './roleDiscovery.js';
 
-export const VERSION = '5.4.0';
+export const VERSION = '5.5.0';
 
 export function roleFamily(title: string): 'software' | 'data' | 'other' {
   if (/\b(?:data|analytics|machine learning|ml|ai|artificial intelligence|deep learning|nlp|cv|computer vision|bi|business intelligence|statistician|quantitative)\b/i.test(title)) return 'data';
@@ -41,6 +41,11 @@ export function getRankingEmbeddingProvider(): EmbeddingProvider & { modelId?: s
   return new AwsSageMakerEmbeddingProvider();
 }
 
+export function dutyRankingAdjustment(matches: readonly ResponsibilityMatch[]): number {
+  if (!matches.length) return 10;
+  return matches.some(match => match.supported || match.partial) ? 0 : 8;
+}
+
 export type RankBreakdown = {
   requiredSkill: number; // 0-30
   responsibilitySemantic: number; // 0-25
@@ -57,7 +62,7 @@ export type RankResult = {
   matchedSkills?: string[];
   missingSkills?: string[];
   confidence?: string;
-  scoreDetails?: { relevanceScore: number; seniorityPenalty: number; candidateSeniority: string | null; jobSeniority: string | null; semanticStatus: 'embedded' | 'keyword-only'; responsibilityMatches: ResponsibilityMatch[]; scoreCap: number | null; scoreCapReasons: string[]; skillEvidence: Array<{skill:string;source:'demonstrated'|'declared'|'unverified'}>; components: Array<{key:string;label:string;points:number;maxPoints:number;reason:string}> };
+  scoreDetails?: { dutyRankingAdjustment: number; relevanceScore: number; seniorityPenalty: number; candidateSeniority: string | null; jobSeniority: string | null; semanticStatus: 'embedded' | 'keyword-only'; responsibilityMatches: ResponsibilityMatch[]; scoreCap: number | null; scoreCapReasons: string[]; skillEvidence: Array<{skill:string;source:'demonstrated'|'declared'|'unverified'}>; components: Array<{key:string;label:string;points:number;maxPoints:number;reason:string}> };
 };
 
 function normalizeSkillSet(skills: string[]): Set<string> {
@@ -565,7 +570,7 @@ export async function rankJobsBatch(
       matchedSkills,
        missingSkills,
         confidence: !thin && vec.size && job.descriptionQuality === 'full' && responsibilityMatches.length ? 'Medium' : 'Low',
-          scoreDetails: { relevanceScore, seniorityPenalty: penalty, candidateSeniority: profileSen, jobSeniority: jobSen, semanticStatus: vec.size ? 'embedded' : 'keyword-only', responsibilityMatches, scoreCap, scoreCapReasons, skillEvidence, components },
+          scoreDetails: { dutyRankingAdjustment: dutyRankingAdjustment(responsibilityMatches), relevanceScore, seniorityPenalty: penalty, candidateSeniority: profileSen, jobSeniority: jobSen, semanticStatus: vec.size ? 'embedded' : 'keyword-only', responsibilityMatches, scoreCap, scoreCapReasons, skillEvidence, components },
     };
   });
 }

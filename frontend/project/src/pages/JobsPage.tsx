@@ -29,6 +29,7 @@ import {
 
 type BreakdownItem = { label: string; value: number };
 type ScoreDetails = {
+  dutyRankingAdjustment?: number;
   relevanceScore?: number;
   seniorityPenalty?: number;
   candidateSeniority?: string | null;
@@ -310,6 +311,10 @@ function JobDetail({
             })}
           </div>
         </div>
+      )}
+
+      {Boolean(job.scoreDetails?.dutyRankingAdjustment) && (
+        <p className="mt-2 text-xs">Best match ranks this job {job.scoreDetails?.dutyRankingAdjustment} points lower because {job.scoreDetails?.responsibilityMatches?.length ? 'the listed duties have no direct résumé evidence' : 'the listing has no verifiable duties'}. The fit score shown above still reflects the breakdown.</p>
       )}
 
       {job.scoreDetails && (Boolean(job.scoreDetails.seniorityPenalty) || job.scoreDetails.scoreCap !== null && job.scoreDetails.scoreCap !== undefined || job.scoreDetails.scoreCapReasons?.length || job.scoreDetails.semanticStatus === 'keyword-only') && (
@@ -822,7 +827,8 @@ export default function JobsPage() {
         const db = Date.parse(b.postedAt || '') || 0;
         return (db - da) || (scoreOf(b) - scoreOf(a));
       }
-      return (scoreOf(b) - scoreOf(a)) || ((a.eligibility?.status === 'eligible' ? 0 : 1) - (b.eligibility?.status === 'eligible' ? 0 : 1));
+      const priority = (job: Job) => scoreOf(job) - (job.scoreDetails?.dutyRankingAdjustment ?? 0);
+      return (priority(b) - priority(a)) || (scoreOf(b) - scoreOf(a)) || ((a.eligibility?.status === 'eligible' ? 0 : 1) - (b.eligibility?.status === 'eligible' ? 0 : 1));
     });
   }, [jobs, prefs.minScore, searchText, listLocation, sortBy]);
   const selected = useMemo(() => {
