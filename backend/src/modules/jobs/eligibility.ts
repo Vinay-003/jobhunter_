@@ -2,7 +2,7 @@ import type { NormalizedJob } from '../../providers/jobs/JobProvider.js';
 import type { ResumeProfile } from '../parsing/resumeProfile.js';
 import { parseJd } from '../jd/jdParser.js';
 import { detectJobSeniority, roleFamily } from './ranking.js';
-import { inferCountry, normalizePlace, countryAliases } from './geography.js';
+import { inferCountry, normalizePlace, countryAliases, isIndiaOnlyLocationSearch, canApplyFromIndia } from './geography.js';
 import { normalizeSeniority } from './seniority.js';
 import { roleArea } from './roleDiscovery.js';
 import { CLOSURE_PATTERN } from './availability.js';
@@ -29,7 +29,7 @@ const countryOf = (value: string) => inferCountry(value) ?? Object.entries(count
 export function countryCodeForLocation(location: string | null | undefined): string | null {
   if (!location) return null;
   const country = inferCountry(location);
-  return country ? ({ india:'IN', 'united states':'US', canada:'CA', germany:'DE', 'united kingdom':'GB', australia:'AU' } as Record<string,string>)[country] ?? null : null;
+  return country ? ({ india:'IN', 'united states':'US', canada:'CA', germany:'DE', 'united kingdom':'GB', australia:'AU', france:'FR' } as Record<string,string>)[country] ?? null : null;
 }
 const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -120,7 +120,11 @@ export function eligibleJob(job: NormalizedJob, candidateLevel: string | null | 
   }
 
   const location = job.location ?? '';
-  if (prefs.locations.length) {
+  if (isIndiaOnlyLocationSearch(prefs.locations)) {
+    if (!canApplyFromIndia(location, job.workMode, description)) {
+      blockers.push('India location or remote eligibility unverified');
+    }
+  } else if (prefs.locations.length) {
     const advertised = `${location} ${description}`;
     const requested = prefs.locations.map(value => countryOf(value) ?? normalize(value));
     if (requested.includes('india') && /\b(?:latin america|latam|us[ -]only|usa[ -]only|us citizens? only)\b/i.test(`${job.title} ${location} ${description}`)) blockers.push('Outside advertised applicant region');
