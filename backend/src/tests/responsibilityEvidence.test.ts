@@ -1,3 +1,4 @@
+import { dutyRankingAdjustment } from '../modules/jobs/ranking.js';
 import { expect, test } from 'bun:test';
 import { responsibilityMatches, responsibilityPoints } from '../modules/matching/responsibilityEvidence.js';
 
@@ -125,4 +126,12 @@ test('auth and persistence evidence cannot cover messaging or caching', () => {
   );
   expect(row.partial).toBe(true);
   expect(row.supported).toBe(false);
+});
+
+test('supported duties can move a close match above a listing with unverified duties', () => {
+  const [match] = responsibilityMatches(['Build REST APIs backed by PostgreSQL.'], ['Built REST APIs backed by PostgreSQL.'], () => .9);
+  expect(match.supported).toBe(true);
+  expect(50 - dutyRankingAdjustment([match])).toBeGreaterThan(59 - dutyRankingAdjustment([]));
+  expect(dutyRankingAdjustment([{ ...match, supported: false, partial: true }])).toBe(0);
+  expect(dutyRankingAdjustment([{ ...match, supported: false }])).toBe(8);
 });

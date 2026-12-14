@@ -206,13 +206,15 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
     const rankingStarted = Date.now();
     const scored = await rankJobsBatch(profile, eligible.map((entry) => entry.job), { preferences:searchPreferences, ownerId: userId });
     timings.rankingMs = Date.now()-rankingStarted;
-    const compare = (a: any, b: any) =>
+    const matchPriority = (job: { fitScore: number; scoreDetails?: { dutyRankingAdjustment: number } }) =>
+      job.fitScore - (job.scoreDetails?.dutyRankingAdjustment ?? 0);
+    const compareCandidates = (a: any, b: any) =>
       preferences.sortBy === 'newest'
         ? ((Date.parse(b.postedAt) || 0) - (Date.parse(a.postedAt) || 0)) || (b.fitScore - a.fitScore)
-        : (b.fitScore - a.fitScore) ||
+        : (matchPriority(b) - matchPriority(a)) || (b.fitScore - a.fitScore) ||
           ((a.eligibility?.status === 'eligible' ? 0 : 1) - (b.eligibility?.status === 'eligible' ? 0 : 1)) ||
           `${a.source}:${a.externalId}`.localeCompare(`${b.source}:${b.externalId}`);
-    const candidates = eligible.map(({ job, eligibility }, i) => ({ ...job, eligibility, ...scored[i], confidence: (scored[i] as any).confidence ?? 'Low' })).sort(compare).slice(0,200);
+    const candidates = eligible.map(({ job, eligibility }, i) => ({ ...job, eligibility, ...scored[i], confidence: (scored[i] as any).confidence ?? 'Low' })).sort((a, b) => b.fitScore - a.fitScore).slice(0,200);
     const availabilityStarted = Date.now();
     const originalDescriptions = new Map(candidates.map(job => [job, job.description]));
     await checkJobsAvailability(candidates,{maxChecks:20,concurrency:4,batchDeadlineMs:15000});
@@ -242,7 +244,7 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
       if(job.eligibility.status!=='ineligible') return true;
       for(const reason of job.eligibility.reasons) rejectedReasons[reason]=(rejectedReasons[reason]??0)+1;
       return false;
-    }).sort(compare);
+    }).sort(compareCandidates);
     timings.availabilityMs=Date.now()-availabilityStarted;
     timings.totalMs=Date.now()-startedAt;
     const versions={rankerVersion,profileVersion:PROFILE_VERSION,embeddingModelId: ranked.length ? [...new Set(ranked.map(job => job.embeddingModelId))].sort().join(',') : 'none'};
