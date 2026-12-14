@@ -131,3 +131,18 @@ it('extracts inline provider duties and stops at qualifications and metadata', (
   const parsed = parseJd('About us: We build tools for many industries. KEY RESPONSIBILITIES Backend Engineering • Build REST APIs. • Test integration workflows. Qualifications and Experience • Familiarity with Java. Key skills: Python');
   expect(parsed.responsibilities).toEqual(['Build REST APIs.', 'Test integration workflows.']);
 });
+
+it('distinguishes what the employee will do from what they need to bring', () => {
+  const parsed = parseJd('What You Will Do\n- Build drone telemetry services.\nWhat You Will Bring\n- Strong proficiency in Python or C++.\nNice to have\n- Docker.');
+  expect(parsed.responsibilities).toEqual(['Build drone telemetry services.']);
+  expect(parsed.requiredSkills).toEqual(expect.arrayContaining(['Python', 'C++']));
+  expect(parsed.preferredSkills).toContain('Docker');
+});
+
+it('recognizes flattened ownership and requirements headings without counting the intro label', () => {
+  const parsed = parseJd('You’ll work directly across:\n- Marketing attribution\nA hands-on role. What You’ll Own Internal Tool Development\n- Build React dashboards. Required Experience & Skills Non-Negotiables\n- 4–6+ years of hands-on software engineering experience\n- Python');
+  expect(parsed.responsibilities).toContain('Build React dashboards.');
+  expect(parsed.responsibilities).not.toContain('You’ll work directly across:');
+  expect(parsed.requiredSkills).toEqual(['Python']);
+  expect(parsed.minYears).toBe(4);
+});

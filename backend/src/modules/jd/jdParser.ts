@@ -13,7 +13,7 @@ const HEADINGS: Array<[RegExp, 'required' | 'preferred' | 'responsibilities' | '
   [/^(?:(?:key|job|primary|core|roles?\s*(?:and|&)\s*)\s+)?(?:responsibilities|duties|roles?\s*(?:and|&)\s*responsibilities|what you(?:'|’)?ll do|what you will do|the role|your role|day.to.day|what you will be doing|what you'll be doing)$/i, 'responsibilities'],
   [/^(?:preferred|desired|nice.to.have|good.to.have|bonus|plus)(?:\s*(?:skills|qualifications|requirements|experience))?$/i, 'preferred'],
   [/^(?:core|key|primary|must.have|minimum|essential|required|technical)?\s*(?:requirements|qualifications|skills|experience|competencies|technical\s+skills)(?:\s*(?:&|and|\/)\s*(?:qualifications|skills|experience|requirements|competencies))?$|^(?:core|key|primary|must.have|minimum|essential|required|technical)$/i, 'required'],
-  [/^(?:what we(?:'|’)?re looking for|who you are|what you bring|your qualifications|technical proficiencies|key competencies)$/i, 'required'],
+  [/^(?:what we(?:'|’)?re looking for|who you are|what you (?:will )?bring|your qualifications|technical proficiencies|key competencies|required experience & skills(?: non-negotiables)?)$/i, 'required'],
 ];
 function heading(line: string): 'required' | 'preferred' | 'responsibilities' | 'other' | null {
   const normalized = line.trim().replace(/^#{1,6}\s*/, '').replace(/[:\s]+$/, '').replace(/^\*+|\*+$/g, '').trim()
@@ -21,15 +21,17 @@ function heading(line: string): 'required' | 'preferred' | 'responsibilities' | 
     .replace(/^\d+[.)]\s*/, '').trim();
   // Some feeds append a subsection label to an all-caps responsibility heading.
   if (/^(?:KEY |JOB |CORE )?RESPONSIBILITIES(?:\s|:)/.test(normalized)) return 'responsibilities';
+  if (/^what you['’]ll own\b/i.test(normalized)) return 'responsibilities';
   const classified = HEADINGS.find(([pattern]) => pattern.test(normalized));
   if (classified) return classified[1];
+  if (/^(?:you['’]ll work directly across|what makes you a strong fit)$/i.test(normalized)) return 'other';
   if (/^#{1,6}\s/.test(line) || /^(?:benefits|qualifications and experience|success measures|non.technical requirements|about us|role overview|overview|company|location|compensation|education|application process|who we are|job details|application question\(s\))$/i.test(normalized)) return 'other';
   if (/^(?:key skills|work experience|employment type|work mode|job location)\s*:/i.test(normalized)) return 'other';
   return null;
 }
 export function parseJd(jdText: string): ParsedJobDescription {
   // Preserve character offsets while recovering inline feed headings and bullets.
-  const readable = jdText.replace(/[^\S\r\n](?=(?:(?:KEY|JOB|CORE) RESPONSIBILITIES\b|Qualifications and Experience\b|Key skills\s*:|[•◦▪·●])(?=[\s:•]|$))/g, '\n');
+  const readable = jdText.replace(/[^\S\r\n](?=(?:(?:KEY|JOB|CORE) RESPONSIBILITIES\b|Qualifications and Experience\b|Key skills\s*:|What You['’]ll Own\b|Required Experience & Skills\b|[•◦▪·●])(?=[\s:•]|$))/g, '\n');
   const lines = [...readable.matchAll(/[^\n]+/g)].map(match => ({ raw: match[0], start: match.index, end: match.index + match[0].length }));
   const explicit = jdText.match(/^(?:job\s*title|title|role)\s*[:\-]\s*(.+)$/im);
   const first = lines[0]?.raw.replace(/^#+\s*/, '').trim() ?? '';
