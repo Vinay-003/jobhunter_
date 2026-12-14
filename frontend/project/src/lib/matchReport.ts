@@ -65,7 +65,7 @@ export function buildMatchReport(input: {
   lines.push(`**Evaluated Resume:** ${resumeName}`);
   if (input.runId) lines.push(`**Recommendation Run ID:** \`${input.runId}\``);
   lines.push(`**Date Generated:** ${new Date().toLocaleString()}`);
-  lines.push(`**Evaluated Matches:** Loaded ${filteredCount} of ${totalCount} ranked opportunities`);
+  lines.push(`**Evaluated Matches:** Showing ${filteredCount} of ${totalCount} ranked opportunities`);
   lines.push('');
   lines.push('---');
   lines.push('');

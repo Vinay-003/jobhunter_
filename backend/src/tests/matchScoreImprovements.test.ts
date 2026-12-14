@@ -102,7 +102,7 @@ Required:
     });
 
     expect(result.breakdown.domainEducation).toBe(0);
-    expect(result.evidence).toContain('No explicit degree requirement identified');
+    expect(result.evidence).toContain('Degree requirement unverified in the available excerpt');
   });
 
   test('role title without explicit seniority (e.g. Full Stack Developer) gets 8/15 baseline points instead of 0', async () => {

@@ -28,7 +28,7 @@ function heading(line: string): 'required' | 'preferred' | 'responsibilities' | 
   const classified = HEADINGS.find(([pattern]) => pattern.test(normalized));
   if (classified) return classified[1];
   if (/^(?:you['’]ll work directly across|what makes you a strong fit)$/i.test(normalized)) return 'other';
-  if (/^#{1,6}\s/.test(line) || /^(?:benefits|qualifications and experience|success measures|non.technical requirements|about us|role overview|overview|company|location|compensation|education|application process|who we are|job details|application question\(s\))$/i.test(normalized)) return 'other';
+  if (/^#{1,6}\s/.test(line) || /^(?:benefits|what we offer|qualifications and experience|success measures|non.technical requirements|about us|role overview|overview|company|location|compensation|education|application process|who we are|job details|application question\(s\))$/i.test(normalized)) return 'other';
   if (/^(?:key skills|work experience|employment type|work mode|job location)\s*:/i.test(normalized)) return 'other';
   return null;
 }
@@ -108,7 +108,10 @@ export function parseJd(jdText: string): ParsedJobDescription {
     }
     const groupedContent = [content, ...childLines.map(child => child.raw.replace(bulletPattern, '').trim())].join('\n');
     const units = childLines.length ? [groupedContent] : groupedContent.split(/\s*;\s*|(?<=[.!?])\s+(?=[A-Z])/).filter(Boolean);
-    for (const unit of units) pushGroups(unit, section === 'required', isBullet || inline ? 1 : .7, line.start, childLines.at(-1)?.end ?? line.end);
+    for (const unit of units) {
+      const optional = /\b(?:is|are|would be) (?:an? )?(?:plus|bonus|asset|advantage|preferred)\b|\b(?:nice|good) to have\b/i.test(unit);
+      pushGroups(unit, section === 'required' && !optional, isBullet || inline ? 1 : .7, line.start, childLines.at(-1)?.end ?? line.end);
+    }
     index += childLines.length;
   }
   if (!groups.length) {

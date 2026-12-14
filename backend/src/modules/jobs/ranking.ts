@@ -18,7 +18,7 @@ import { detectSeniority, normalizeSeniority, seniorityPenalty } from './seniori
 import { inferCountry, normalizePlace } from './geography.js';
 import { roleArea, profileRoleAreas } from './roleDiscovery.js';
 
-export const VERSION = '5.5.0';
+export const VERSION = '5.6.0';
 
 export function roleFamily(title: string): 'software' | 'data' | 'other' {
   if (/\b(?:data|analytics|machine learning|ml|ai|artificial intelligence|deep learning|nlp|cv|computer vision|bi|business intelligence|statistician|quantitative)\b/i.test(title)) return 'data';
@@ -506,7 +506,7 @@ export async function rankJobsBatch(
           evidence.push('Required degree or field not evidenced');
         }
       } else {
-        evidence.push('No explicit degree requirement identified');
+        evidence.push(job.descriptionQuality === 'full' ? 'No explicit degree requirement found in the posting' : 'Degree requirement unverified in the available excerpt');
       }
     }
 

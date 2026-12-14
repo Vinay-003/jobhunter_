@@ -93,6 +93,7 @@ Required Skills
     expect(parsed.preferredSkills).not.toContain('Go');
     expect(parsed.requiredSkills).toContain('Python');
     expect(parsed.requiredSkills).toContain('OOP');
-    expect(parsed.requiredSkills).toContain('SQL');
+    expect(parsed.requiredSkills).not.toContain('SQL');
+    expect(parsed.preferredSkills).toContain('SQL');
   });
 });
