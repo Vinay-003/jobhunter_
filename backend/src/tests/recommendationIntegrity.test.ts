@@ -66,7 +66,7 @@ describe('recommendation integrity', () => {
   test('remote residency never implies worldwide eligibility', () => {
     const india = effectivePreferences({ locations: ['India'] }, {});
     expect(eligibleJob(job({ location: 'Remote', workMode: 'remote' }), 'junior', india).status).toBe('ineligible');
-    expect(eligibleJob(job({ location: 'Remote', workMode: 'remote' }), 'junior', {...india,includeUnknownLocations:true}).status).toBe('uncertain');
+    expect(eligibleJob(job({ location: 'Remote', workMode: 'remote' }), 'junior', {...india,includeUnknownLocations:true}).status).toBe('ineligible');
     expect(eligibleJob(job({ location: 'Remote — US only', workMode: 'remote' }), 'junior', india).status).toBe('ineligible');
     expect(eligibleJob(job({ location: 'Worldwide', workMode: 'remote' }), 'junior', india).status).toBe('eligible');
     const canada = effectivePreferences({ locations: ['Canada'] }, {});

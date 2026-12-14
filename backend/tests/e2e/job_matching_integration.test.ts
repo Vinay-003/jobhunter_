@@ -20,13 +20,19 @@ test.skipIf(process.env.JOB_MATCHING_INTEGRATION !== '1')('uploaded PDFs produce
     { title: 'Data Scientist', skills: ['Python', 'SQL', 'LightGBM'], task: 'Train LightGBM forecasting models with time series cross-validation.' },
   ];
   const tag = crypto.randomUUID();
+  const outOfScope = [
+    { location: 'Paris', workMode: 'hybrid' },
+    { location: 'Remote', workMode: 'remote' },
+    { location: 'Worldwide', workMode: 'remote', restriction: 'EU residents only.' },
+  ];
   const searchResult = JoobleProvider.prototype.searchResult;
   JoobleProvider.prototype.searchResult = async () => ({
-    status: 'ok', jobs: fixtures.map((fixture, index) => ({
+    status: 'ok', jobs: [...fixtures, ...outOfScope.map(() => fixtures[0])].map((fixture, index) => ({
       externalId: `${tag}-${index}`, title: fixture.title, company: 'Matching Integration Fixture',
-      source: 'jooble', location: 'Bengaluru, IN', postedAt: new Date().toISOString(),
-      workMode: 'hybrid', url: null, descriptionQuality: 'full',
-      description: `Required Skills:\n${fixture.skills.map(skill => `- ${skill}`).join('\n')}\nResponsibilities:\n- ${fixture.task}\n- Maintain Kubernetes deployment clusters.`,
+      source: 'jooble', location: outOfScope[index - fixtures.length]?.location ?? (index === 1 ? 'Remote - India' : 'Bengaluru, IN'), postedAt: new Date().toISOString(),
+      workMode: outOfScope[index - fixtures.length]?.workMode ?? (index === 1 ? 'remote' : 'hybrid'), url: null, descriptionQuality: 'full',
+      description: `Required Skills:\n${fixture.skills.map(skill => `- ${skill}`).join('\n')}\nResponsibilities:\n- ${fixture.task}\n- Maintain Kubernetes deployment clusters.
+${outOfScope[index - fixtures.length]?.restriction ?? ''}`,
     })),
   });
   const account = { display_name: 'Synthetic Fixture', email: `${tag}@example.test`, password: 'SyntheticOnlyPassword42' };
@@ -52,7 +58,7 @@ test.skipIf(process.env.JOB_MATCHING_INTEGRATION !== '1')('uploaded PDFs produce
       ids.push(uploaded.body.resume.id);
     }
     const search = (resumeId: string, idempotencyKey?: string) => agent.post(`${root}/recommendation-runs`)
-      .set('X-CSRF-Token', csrf).send({ resumeId, locations: ['India'], targetRoles: fixtures.map(item => item.title), idempotencyKey });
+      .set('X-CSRF-Token', csrf).send({ resumeId, locations: ['India'], includeUnknownLocations: true, targetRoles: fixtures.map(item => item.title), idempotencyKey });
     await search(crypto.randomUUID()).expect(404);
     const idempotencyKey = crypto.randomUUID();
     for (const [index, resumeId] of ids.entries()) {
@@ -68,6 +74,7 @@ test.skipIf(process.env.JOB_MATCHING_INTEGRATION !== '1')('uploaded PDFs produce
       expect(state?.status).toBe('completed');
       expect(state?.resume_id).toBe(resumeId);
       expect(state?.attempts).toBe(1);
+      expect(state?.returned_count).toBe(2);
       const page = (await agent.get(`${url}/results?limit=1`).expect(200)).body;
       const match = page.results[0];
       expect(match.title).toBe(fixtures[index].title);
@@ -85,7 +92,7 @@ test.skipIf(process.env.JOB_MATCHING_INTEGRATION !== '1')('uploaded PDFs produce
   } finally {
     for (const id of ids) await agent.delete(`${root}/resumes/${id}`).set('X-CSRF-Token', csrf);
     await pool.query('DELETE FROM users WHERE email=$1', [account.email]);
-    await pool.query('DELETE FROM jobs WHERE external_id = ANY($1::text[])', [fixtures.map((_, i) => `${tag}-${i}`)]);
+    await pool.query('DELETE FROM jobs WHERE external_id = ANY($1::text[])', [Array.from({ length: fixtures.length + outOfScope.length }, (_, i) => `${tag}-${i}`)]);
     JoobleProvider.prototype.searchResult = searchResult;
     await pool.end();
   }

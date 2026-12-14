@@ -34,7 +34,7 @@ const retrievalVersion = 10;
 // model name is the same. Keep recommendation snapshots provider-specific.
 const scoringIdentity = [process.env.EMBEDDING_PROVIDER || 'auto', process.env.EMBEDDING_MODEL_ID || '',
   process.env.LOCAL_EMBEDDING_MODEL || '', process.env.LOCAL_EMBEDDING_FALLBACK || '', process.env.EMBEDDING_MODEL_REVISION || '', process.env.AWS_SAGEMAKER_ENDPOINT_NAME || ''];
-const rankerVersion = `${algorithmVersion}:retrieval-${retrievalVersion}:roles-${ROLE_DISCOVERY_VERSION}:${crypto.createHash('sha256').update(JSON.stringify(scoringIdentity)).digest('hex').slice(0, 12)}`;
+const rankerVersion = `${algorithmVersion}:geo-2:retrieval-${retrievalVersion}:roles-${ROLE_DISCOVERY_VERSION}:${crypto.createHash('sha256').update(JSON.stringify(scoringIdentity)).digest('hex').slice(0, 12)}`;
 const list = z.array(z.string().trim().min(1).max(120)).max(10);
 const createRunSchema = z.object({
   resumeId: z.string().uuid(), targetRoles: list.max(3).optional(), locations: list.optional(), workModes: list.optional(),
