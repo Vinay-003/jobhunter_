@@ -18,7 +18,7 @@ import { detectSeniority, normalizeSeniority, seniorityPenalty } from './seniori
 import { inferCountry, normalizePlace } from './geography.js';
 import { roleArea, profileRoleAreas } from './roleDiscovery.js';
 
-export const VERSION = '5.2.0';
+export const VERSION = '5.3.0';
 
 export function roleFamily(title: string): 'software' | 'data' | 'other' {
   if (/\b(?:data|analytics|machine learning|ml|ai|artificial intelligence|deep learning|nlp|cv|computer vision|bi|business intelligence|statistician|quantitative)\b/i.test(title)) return 'data';
@@ -351,8 +351,9 @@ export async function rankJobsBatch(
     const responsibilityMatches = compareResponsibilities(perJobTexts[idx].responsibilities, resumeChunks, pairCosine);
     const responsibilitySemantic = responsibilityPoints(responsibilityMatches);
     const supported = responsibilityMatches.filter(match => match.supported).length;
+    const partial = responsibilityMatches.filter(match => match.partial).length;
     evidence.push(responsibilityMatches.length
-      ? `Responsibility evidence ${supported}/${responsibilityMatches.length} supported`
+      ? `Responsibility evidence ${supported}/${responsibilityMatches.length} supported${partial ? `, ${partial} partial` : ''}`
       : 'No explicit responsibilities available to verify');
     const responsibilityReason = categoryReason('No responsibility evidence');
 

@@ -217,7 +217,7 @@ export function buildMatchReport(input: {
       lines.push('#### C. Responsibility Coverage & Direct Resume Evidence');
       for (const item of respMatches) {
         const icon = item.supported ? '✅' : '⚠️';
-        lines.push(`- ${icon} **JD Responsibility:** "${text(item.responsibility)}"`);
+        lines.push(`- ${icon} **JD Responsibility${item.partial ? ' (partially supported)' : ''}:** "${text(item.responsibility)}"`);
         if (item.evidence) {
           lines.push(`  - *Candidate Resume Evidence:* "${text(item.evidence)}"${typeof item.similarity === 'number' ? ` (Semantic Similarity: ${item.similarity.toFixed(2)})` : ''}`);
         } else {

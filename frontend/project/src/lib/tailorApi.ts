@@ -41,7 +41,7 @@ export interface ScoreDetails {
   scoreCap?: number | null;
   scoreCapReasons?: string[];
   skillEvidence?: Array<{ skill: string; source: 'demonstrated' | 'declared' | 'unverified' }>;
-  responsibilityMatches?: Array<{ responsibility: string; evidence: string | null; similarity?: number; rawCosine?: number; supported?: boolean }>;
+  responsibilityMatches?: Array<{ responsibility: string; evidence: string | null; similarity?: number; rawCosine?: number; supported?: boolean; partial?: boolean }>;
 }
 
 export interface ApplySuggestionResult {
