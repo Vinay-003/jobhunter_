@@ -216,6 +216,11 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
     const availabilityStarted = Date.now();
     const originalDescriptions = new Map(candidates.map(job => [job, job.description]));
     await checkJobsAvailability(candidates,{maxChecks:20,concurrency:4,batchDeadlineMs:15000});
+    const uncheckedMissingDuties = candidates.slice(20).filter(job =>
+      job.fitScore >= 20 && !job.scoreDetails?.responsibilityMatches.length).slice(0, 8);
+    if (uncheckedMissingDuties.length) {
+      await checkJobsAvailability(uncheckedMissingDuties,{maxChecks:8,concurrency:4,batchDeadlineMs:8000});
+    }
     const newlyEnriched = candidates.filter((c: any) => c.descriptionQuality === 'full' && c.description !== originalDescriptions.get(c));
     if (newlyEnriched.length > 0) {
       const rescored = await rankJobsBatch(profile, newlyEnriched, { preferences: searchPreferences, ownerId: userId });

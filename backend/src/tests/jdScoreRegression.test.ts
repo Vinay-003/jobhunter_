@@ -132,6 +132,14 @@ it('extracts inline provider duties and stops at qualifications and metadata', (
   expect(parsed.responsibilities).toEqual(['Build REST APIs.', 'Test integration workflows.']);
 });
 
+it('recovers feed duties with employer-specific headings and split bullets', () => {
+  const listed = parseJd('As a Cognyter you will:\n- Build Java microservices.\nCareer Page:\n- R&D');
+  expect(listed.responsibilities).toEqual(['Build Java microservices.']);
+  const split = parseJd('Key Responsibilities\n-\nEnsure application security and availability.\nMandatory Technical Skills\n-\nJava');
+  expect(split.responsibilities).toEqual(['Ensure application security and availability.']);
+  expect(split.requiredSkills).toContain('Java');
+});
+
 it('distinguishes what the employee will do from what they need to bring', () => {
   const parsed = parseJd('What You Will Do\n- Build drone telemetry services.\nWhat You Will Bring\n- Strong proficiency in Python or C++.\nNice to have\n- Docker.');
   expect(parsed.responsibilities).toEqual(['Build drone telemetry services.']);
