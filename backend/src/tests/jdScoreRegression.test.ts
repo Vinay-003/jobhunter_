@@ -126,6 +126,13 @@ describe('JD score regressions', () => {
   });
 });
 
+it('keeps optional tools and provider tags out of required skill groups', () => {
+  const jd = parseJd('Skills and qualifications:\n- Go or Python\n- Experience in monitoring (Grafana) is a plus\n- AWS is preferred\nWhat we offer:\n- Paid holidays\nSkills:- Java and Rust');
+  expect(jd.requiredSkills).toEqual(['Go', 'Python']);
+  expect(jd.preferredSkills).toEqual(['Grafana', 'AWS']);
+  expect(jd.requirementGroups?.find(group => group.required)?.anyOf).toEqual(['Go', 'Python']);
+});
+
 
 it('extracts inline provider duties and stops at qualifications and metadata', () => {
   const parsed = parseJd('About us: We build tools for many industries. KEY RESPONSIBILITIES Backend Engineering • Build REST APIs. • Test integration workflows. Qualifications and Experience • Familiarity with Java. Key skills: Python');
