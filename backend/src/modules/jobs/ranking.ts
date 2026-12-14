@@ -18,7 +18,7 @@ import { detectSeniority, normalizeSeniority, seniorityPenalty } from './seniori
 import { inferCountry, normalizePlace } from './geography.js';
 import { roleArea, profileRoleAreas } from './roleDiscovery.js';
 
-export const VERSION = '5.3.0';
+export const VERSION = '5.3.1';
 
 export function roleFamily(title: string): 'software' | 'data' | 'other' {
   if (/\b(?:data|analytics|machine learning|ml|ai|artificial intelligence|deep learning|nlp|cv|computer vision|bi|business intelligence|statistician|quantitative)\b/i.test(title)) return 'data';

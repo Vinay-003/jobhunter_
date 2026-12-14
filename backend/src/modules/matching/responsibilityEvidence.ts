@@ -17,7 +17,7 @@ const generic = new Set('about across all also and are can code complex data eff
 const concepts: Readonly<Record<string, RegExp>> = {
   frontend: /\b(?:front[ -]?end|user interfaces?|react|vue(?:\.js)?|angular|frontend components)\b/i,
   backend: /\b(?:back[ -]?end|server[ -]side|express(?:\.js)?|fastapi|node\.js)\b/i,
-  api: /\b(?:apis?|endpoints?|api integrations?)\b/i,
+  api: /\b(?:apis?|endpoints?|fastapi)\b/i,
   database: /\b(?:databases?|postgres(?:ql)?|mysql|sqlite|mongodb|database persistence)\b/i,
   authentication: /\b(?:authentication|sign-in|oauth|jwt)\b/i,
   authorization: /\b(?:authorization|access control|role-based access)\b/i,

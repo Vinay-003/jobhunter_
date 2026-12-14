@@ -85,6 +85,17 @@ test('API and database integration receives partial credit when the same bullet 
   expect(responsibilityPoints([row])).toBe(13);
 });
 
+test('a built FastAPI and MongoDB application supports part of an API, database and pipeline duty', () => {
+  const [row] = responsibilityMatches(
+    ['Design and implementation of the APIs, databases and data pipelines.'],
+    ['Built a FastAPI/MongoDB application for ad generation.', 'Integrated source data into reporting pipelines.'],
+    () => .5,
+  );
+  expect(row.partial).toBe(true);
+  expect(row.supported).toBe(false);
+  expect(row.evidence).toContain('FastAPI');
+});
+
 test('named tooling still needs evidence and web work is not embedded development', () => {
   const [embedded, tools, fullStack] = responsibilityMatches(
     ['Develop embedded web applications using React.', 'Integrate automations using UiPath with APIs and databases.', 'Build robust web applications from front to back.'],
