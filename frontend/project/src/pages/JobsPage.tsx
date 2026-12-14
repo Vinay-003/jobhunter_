@@ -295,14 +295,16 @@ function JobDetail({
               // role 15 / seniority 15 / domain 10 / location 5). Never treat
               // small point values as 0-1 fractions (roleTitle=1 showed as 100).
               const component = job.scoreDetails?.components?.find(entry => entry.key === item.label);
+              const unverified = item.label === 'responsibilitySemantic' &&
+                job.scoreDetails?.responsibilityMatches?.length === 0;
               const max = component?.maxPoints ?? BREAKDOWN_MAX[item.label] ?? 100;
               const shown = component?.points ?? item.value;
               const pct = max > 0 ? Math.max(4, Math.min(100, (shown / max) * 100)) : 4;
               return (
                  <div key={`${item.label}-${index}`} className="jobs-breakdown__row">
-                  <div className="flex items-center justify-between gap-3"><span className="truncate text-[10px] capitalize text-slate-500">{component?.label ?? item.label.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}</span><span className="text-[11px] font-semibold text-slate-300">{shown}<span className="text-slate-600">/{max}</span></span></div>
+                  <div className="flex items-center justify-between gap-3"><span className="truncate text-[10px] capitalize text-slate-500">{component?.label ?? item.label.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}</span><span className="text-[11px] font-semibold text-slate-300">{unverified ? 'Unverified' : <>{shown}<span className="text-slate-600">/{max}</span></>}</span></div>
                    {component?.reason && <p className="mt-1 text-xs">{component.reason}</p>}
-                  <div className="mt-2 h-1 overflow-hidden rounded-full jobs-meter"><div className="h-full rounded-full" style={{ width: `${pct}%` }} /></div>
+                  {!unverified && <div className="mt-2 h-1 overflow-hidden rounded-full jobs-meter"><div className="h-full rounded-full" style={{ width: `${pct}%` }} /></div>}
                 </div>
               );
             })}

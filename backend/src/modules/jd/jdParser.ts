@@ -22,6 +22,9 @@ function heading(line: string): 'required' | 'preferred' | 'responsibilities' | 
   // Some feeds append a subsection label to an all-caps responsibility heading.
   if (/^(?:KEY |JOB |CORE )?RESPONSIBILITIES(?:\s|:)/.test(normalized)) return 'responsibilities';
   if (/^what you['’]ll own\b/i.test(normalized)) return 'responsibilities';
+  if (/^(?:as an? [\w -]{2,50} you will|the following are the observable outcomes of the individual fulfilling the role)$/i.test(normalized)) return 'responsibilities';
+  if (/^(?:mandatory technical skills|skill sets|for that mission you['’]ll need)$/i.test(normalized)) return 'required';
+  if (/^(?:career page|what else do you need to know)$/i.test(normalized)) return 'other';
   const classified = HEADINGS.find(([pattern]) => pattern.test(normalized));
   if (classified) return classified[1];
   if (/^(?:you['’]ll work directly across|what makes you a strong fit)$/i.test(normalized)) return 'other';
@@ -61,7 +64,7 @@ export function parseJd(jdText: string): ParsedJobDescription {
     if (inline) section = /preferred|desired|nice|good|bonus/i.test(inline[1]) ? 'preferred' : 'required';
     const bulletPattern = /^\s*(?:[•\-*◦▪·●○■□▶►⁃–—✓✔➤➔]\s*|\d+[.)]\s+)/;
     const content = (inline?.[2] ?? line.raw).replace(bulletPattern, '').trim();
-    const isBullet = bulletPattern.test(line.raw);
+    const isBullet = bulletPattern.test(line.raw) || (index > 0 && /^\s*[-•]\s*$/.test(lines[index - 1].raw));
     if ((section === 'responsibilities' && (isBullet || /^(?:you will|design|build|develop|maintain|implement|collaborate|own|assist|work|support|learn|participate|contribute|help|create|write|test|debug|integrate|deploy|optimize|analyze|manage|handle|coordinate|review|document|setup|configure)\b/i.test(content)) || /^(?:you will|you(?:'|’)ll|responsible for|in this role,? you will)\b/i.test(content)) && content.length > 10) {
       if (content.includes(' – ') || content.includes(' - ')) {
         const subItems = content.split(/\s+[–—-]\s+/).map(s => s.trim()).filter(s => s.length > 10);
