@@ -19,13 +19,18 @@ function heading(line: string): 'required' | 'preferred' | 'responsibilities' | 
   const normalized = line.trim().replace(/^#{1,6}\s*/, '').replace(/[:\s]+$/, '').replace(/^\*+|\*+$/g, '').trim()
     // Numbered headings ("## 3. Required Skills") must classify like their bare form.
     .replace(/^\d+[.)]\s*/, '').trim();
+  // Some feeds append a subsection label to an all-caps responsibility heading.
+  if (/^(?:KEY |JOB |CORE )?RESPONSIBILITIES(?:\s|:)/.test(normalized)) return 'responsibilities';
   const classified = HEADINGS.find(([pattern]) => pattern.test(normalized));
   if (classified) return classified[1];
-  if (/^#{1,6}\s/.test(line) || /^(?:benefits|non.technical requirements|about us|role overview|overview|company|location|compensation|education|application process|who we are|job details|application question\(s\))$/i.test(normalized)) return 'other';
+  if (/^#{1,6}\s/.test(line) || /^(?:benefits|qualifications and experience|success measures|non.technical requirements|about us|role overview|overview|company|location|compensation|education|application process|who we are|job details|application question\(s\))$/i.test(normalized)) return 'other';
+  if (/^(?:key skills|work experience|employment type|work mode|job location)\s*:/i.test(normalized)) return 'other';
   return null;
 }
 export function parseJd(jdText: string): ParsedJobDescription {
-  const lines = [...jdText.matchAll(/[^\n]+/g)].map(match => ({ raw: match[0], start: match.index, end: match.index + match[0].length }));
+  // Preserve character offsets while recovering inline feed headings and bullets.
+  const readable = jdText.replace(/[^\S\r\n](?=(?:(?:KEY|JOB|CORE) RESPONSIBILITIES\b|Qualifications and Experience\b|Key skills\s*:|[•◦▪·●])(?=[\s:•]|$))/g, '\n');
+  const lines = [...readable.matchAll(/[^\n]+/g)].map(match => ({ raw: match[0], start: match.index, end: match.index + match[0].length }));
   const explicit = jdText.match(/^(?:job\s*title|title|role)\s*[:\-]\s*(.+)$/im);
   const first = lines[0]?.raw.replace(/^#+\s*/, '').trim() ?? '';
   const title = (explicit?.[1] ?? (first.length <= 100 && !/[.!?]\s/.test(first) ? first : '')).trim().slice(0, 120) || null;

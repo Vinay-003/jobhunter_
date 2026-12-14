@@ -37,7 +37,7 @@ type ScoreDetails = {
   scoreCap?: number | null;
   scoreCapReasons?: string[];
   skillEvidence?: Array<{ skill: string; source: 'demonstrated' | 'declared' | 'unverified' }>;
-  responsibilityMatches?: Array<{ responsibility: string; evidence: string | null; similarity?: number; rawCosine?: number; supported?: boolean }>;
+  responsibilityMatches?: Array<{ responsibility: string; evidence: string | null; similarity?: number; rawCosine?: number; supported?: boolean; partial?: boolean }>;
   components?: Array<{ key?: string; label?: string; points?: number; maxPoints?: number; reason?: string }>;
 };
 
@@ -356,7 +356,7 @@ function JobDetail({
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
                   : 'bg-amber-50 text-amber-700 border-amber-300'
               }`}>
-                {job.scoreDetails.responsibilityMatches.filter(r => r.supported).length} of {job.scoreDetails.responsibilityMatches.length} supported
+                {job.scoreDetails.responsibilityMatches.filter(r => r.supported).length} of {job.scoreDetails.responsibilityMatches.length} supported{job.scoreDetails.responsibilityMatches.some(r => r.partial) && ` · ${job.scoreDetails.responsibilityMatches.filter(r => r.partial).length} partial`}
               </span>
             </span>
             <ChevronDown size={14} className="text-slate-500 transition-transform duration-200 group-open:rotate-180" />
@@ -368,7 +368,7 @@ function JobDetail({
                 <div className="min-w-0 flex-1 leading-relaxed">
                   <span className="font-semibold text-slate-800">{displayValue(item.responsibility)}</span>
                   <span className={item.supported ? 'text-slate-600 font-medium' : 'text-slate-500 italic'}>
-                    {' '}— {item.supported ? 'Supported' : 'No direct match'}
+                    {' '}— {item.supported ? 'Supported' : item.partial ? 'Partially supported' : 'No direct match'}
                     {item.evidence ? <span className="block mt-0.5 text-[10px] text-slate-600 font-normal not-italic">Matched from: &ldquo;{displayValue(item.evidence)}&rdquo;</span> : null}
                   </span>
                 </div>

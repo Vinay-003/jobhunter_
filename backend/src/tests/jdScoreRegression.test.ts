@@ -125,3 +125,9 @@ describe('JD score regressions', () => {
     expect((entry.description ?? '').match(/4:5 \/ 9:16/g)).toHaveLength(1);
   });
 });
+
+
+it('extracts inline provider duties and stops at qualifications and metadata', () => {
+  const parsed = parseJd('About us: We build tools for many industries. KEY RESPONSIBILITIES Backend Engineering • Build REST APIs. • Test integration workflows. Qualifications and Experience • Familiarity with Java. Key skills: Python');
+  expect(parsed.responsibilities).toEqual(['Build REST APIs.', 'Test integration workflows.']);
+});
