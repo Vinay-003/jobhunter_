@@ -12,6 +12,9 @@ import { JobsPipeProvider } from '../../providers/jobs/JobsPipeProvider.js';
 import { JobQueryPlanner } from '../../modules/jobs/queryPlanner.js';
 import { formatJobDescription } from '../../modules/jd/jdParser.js';
 import { rankJobsBatch, VERSION as algorithmVersion } from '../../modules/jobs/ranking.js';
+import { parseJdCached, JD_EXTRACTOR_VERSION } from '../../modules/jd/jdParseCache.js';
+import type { ParsedJobDescription } from '../../modules/jd/jdParser.js';
+import { env } from '../../config/env.js';
 import { deduplicateJobs, upsertJob, upsertJobsBatch } from '../../providers/jobs/jobStore.js';
 import { reserveDailyCall } from '../../providers/jobs/providerBudgets.js';
 import type { NormalizedJob, JobProvider, ProviderSearchResult } from '../../providers/jobs/JobProvider.js';
@@ -35,7 +38,11 @@ const retrievalVersion = 10;
 // model name is the same. Keep recommendation snapshots provider-specific.
 const scoringIdentity = [process.env.EMBEDDING_PROVIDER || 'auto', process.env.EMBEDDING_MODEL_ID || '',
   process.env.LOCAL_EMBEDDING_MODEL || '', process.env.LOCAL_EMBEDDING_FALLBACK || '', process.env.EMBEDDING_MODEL_REVISION || '', process.env.AWS_SAGEMAKER_ENDPOINT_NAME || ''];
-const rankerVersion = `${algorithmVersion}:geo-2:retrieval-${retrievalVersion}:roles-${ROLE_DISCOVERY_VERSION}:${crypto.createHash('sha256').update(JSON.stringify(scoringIdentity)).digest('hex').slice(0, 12)}`;
+const jdModelEnabled = env.JD_MODEL_EXTRACTION_ENABLED === 'true' && Boolean(env.JD_EXTRACT_SERVICE_URL);
+// Suffix only when enabled: disabled runs keep the exact pre-existing
+// ranker version (no cache invalidation), enabled runs never mix with
+// heuristic-only snapshots.
+const rankerVersion = `${algorithmVersion}:geo-2:retrieval-${retrievalVersion}:roles-${ROLE_DISCOVERY_VERSION}:${crypto.createHash('sha256').update(JSON.stringify(scoringIdentity)).digest('hex').slice(0, 12)}${jdModelEnabled ? `:jdmodel-${JD_EXTRACTOR_VERSION}` : ''}`;
 const list = z.array(z.string().trim().min(1).max(120)).max(10);
 const createRunSchema = z.object({
   resumeId: z.string().uuid(), targetRoles: list.max(3).optional(), locations: list.optional(), workModes: list.optional(),
@@ -231,6 +238,47 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
         Object.assign(c, rescored[idx]);
       });
     }
+    // Optional JD-model second pass over the top candidates only (dark by
+    // default; flag off => heuristic scores stand). Bounded by job count,
+    // per-job timeout, phase deadline, and a miss circuit-breaker; any
+    // failure keeps the heuristic score for that job.
+    const jdModelStarted = Date.now();
+    let jdModelParsed = 0;
+    if (jdModelEnabled) {
+      try {
+        const topK = candidates.filter((c: any) => c.fitScore >= 20).slice(0, 20);
+        const deadline = Date.now() + 60_000;
+        let consecutiveMisses = 0;
+        const modelParsed = new Map<any, ParsedJobDescription>();
+        for (let start = 0; start < topK.length; start += 2) {
+          if (Date.now() > deadline || consecutiveMisses >= 3) break;
+          const chunk = topK.slice(start, start + 2);
+          const results = await Promise.all(chunk.map((c: any) =>
+            parseJdCached(`Job title: ${c.title}\n${c.description ?? ''}`, { timeoutMs: 6_000 })));
+          chunk.forEach((c: any, idx) => {
+            if (results[idx].source === 'heuristic') {
+              consecutiveMisses += 1;
+            } else {
+              consecutiveMisses = 0;
+              modelParsed.set(c, results[idx].parsed);
+            }
+          });
+        }
+        if (modelParsed.size) {
+          const subset = [...modelParsed.keys()];
+          const rescored = await rankJobsBatch(profile, subset, {
+            preferences: searchPreferences, ownerId: userId,
+            parsedJdByIndex: subset.map((c: any) => modelParsed.get(c)),
+          });
+          subset.forEach((c: any, idx) => Object.assign(c, rescored[idx]));
+          jdModelParsed = modelParsed.size;
+        }
+      } catch {
+        // Best-effort pass: heuristic scores from the first pass stand.
+      }
+    }
+    timings.jdModelMs = Date.now() - jdModelStarted;
+    timings.jdModelParsed = jdModelParsed;
     await verifySemanticAvailability(candidates);
     for(const job of candidates) job.eligibility=eligibleJob(job,profile.seniority,searchPreferences,profile);
     const ranked = candidates.filter(job=>{
