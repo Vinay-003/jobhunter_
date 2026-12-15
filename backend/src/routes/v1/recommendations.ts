@@ -207,8 +207,8 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
     const rankingStarted = Date.now();
     const scored = await rankJobsBatch(profile, eligible.map((entry) => entry.job), { preferences:searchPreferences, ownerId: userId });
     timings.rankingMs = Date.now()-rankingStarted;
-    const matchPriority = (job: { fitScore: number; scoreDetails?: { dutyRankingAdjustment: number; unverifiedPoints?: number } }) =>
-      job.fitScore - (job.scoreDetails?.unverifiedPoints ?? job.scoreDetails?.dutyRankingAdjustment ?? 0);
+    const matchPriority = (job: { fitScore: number; scoreDetails?: { dutyRankingAdjustment: number; unverifiedPoints?: number; evidenceScore?: number } }) =>
+      job.scoreDetails?.evidenceScore ?? (job.fitScore - (job.scoreDetails?.unverifiedPoints ?? job.scoreDetails?.dutyRankingAdjustment ?? 0));
     const compareCandidates = (a: any, b: any) =>
       preferences.sortBy === 'newest'
         ? ((Date.parse(b.postedAt) || 0) - (Date.parse(a.postedAt) || 0)) || (b.fitScore - a.fitScore)

@@ -31,6 +31,7 @@ type BreakdownItem = { label: string; value: number };
 type ScoreDetails = {
   dutyRankingAdjustment?: number;
   unverifiedPoints?: number;
+  evidenceScore?: number;
   relevanceScore?: number;
   seniorityPenalty?: number;
   candidateSeniority?: string | null;
@@ -187,6 +188,9 @@ function JobCard({ job, active, onSelect }: { job: Job; active: boolean; onSelec
              <div className="fit-badge shrink-0 text-center" aria-label={`${score} percent role fit`}>
                <p>{score}%</p>
                <small>fit</small>
+               {Boolean(job.scoreDetails?.unverifiedPoints) && job.scoreDetails?.evidenceScore != null && (
+                 <small className="block text-slate-500">{job.scoreDetails.evidenceScore} supported</small>
+               )}
             </div>
           </div>
 
@@ -285,6 +289,9 @@ function JobDetail({
          <div className="job-detail__score self-start text-center" aria-label={`${score} percent role fit`}>
            <p className="text-3xl font-semibold tracking-[-0.05em]">{score}%</p>
            <p className="mt-1 text-xs">role fit</p>
+           {Boolean(job.scoreDetails?.unverifiedPoints) && job.scoreDetails?.evidenceScore != null && (
+             <p className="mt-1 text-xs">{job.scoreDetails.evidenceScore}/100 based on available evidence</p>
+           )}
         </div>
       </div>
 
@@ -314,7 +321,7 @@ function JobDetail({
         </div>
       )}
 
-      {Boolean(job.scoreDetails?.unverifiedPoints) && <p className="mt-2 text-xs">The fit score includes {job.scoreDetails?.unverifiedPoints} points for criteria that could not be verified. Best match sorts by verified points.</p>}
+      {Boolean(job.scoreDetails?.unverifiedPoints) && <p className="mt-2 text-xs">{job.scoreDetails?.unverifiedPoints} points were awarded for unverified criteria before score caps. Best match sorts by the score supported by available evidence.</p>}
       {Boolean(job.scoreDetails?.dutyRankingAdjustment) && (
         <p className="mt-2 text-xs">Best match ranks this job {job.scoreDetails?.dutyRankingAdjustment} points lower because {job.scoreDetails?.responsibilityMatches?.length ? 'the listed duties have no direct résumé evidence' : 'the listing has no verifiable duties'}. The fit score shown above still reflects the breakdown.</p>
       )}
@@ -829,7 +836,7 @@ export default function JobsPage() {
         const db = Date.parse(b.postedAt || '') || 0;
         return (db - da) || (scoreOf(b) - scoreOf(a));
       }
-      const priority = (job: Job) => scoreOf(job) - (job.scoreDetails?.unverifiedPoints ?? job.scoreDetails?.dutyRankingAdjustment ?? 0);
+      const priority = (job: Job) => job.scoreDetails?.evidenceScore ?? (scoreOf(job) - (job.scoreDetails?.unverifiedPoints ?? job.scoreDetails?.dutyRankingAdjustment ?? 0));
       return (priority(b) - priority(a)) || (scoreOf(b) - scoreOf(a)) || ((a.eligibility?.status === 'eligible' ? 0 : 1) - (b.eligibility?.status === 'eligible' ? 0 : 1));
     });
   }, [jobs, prefs.minScore, searchText, listLocation, sortBy]);
@@ -840,7 +847,7 @@ export default function JobsPage() {
     }
     return visibleJobs[Math.min(selectedIndex, Math.max(0, visibleJobs.length - 1))];
   }, [visibleJobs, selectedJobId, selectedIndex]);
-  const topMatches = visibleJobs.filter((job) => scoreOf(job) >= 75).length;
+  const topMatches = visibleJobs.filter((job) => (job.scoreDetails?.evidenceScore ?? scoreOf(job)) >= 75).length;
   const [reportCopied, setReportCopied] = useState(false);
   const copyMatches = async () => {
     try {

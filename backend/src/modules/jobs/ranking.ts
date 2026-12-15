@@ -19,7 +19,7 @@ import { detectSeniority, normalizeSeniority, seniorityPenalty } from './seniori
 import { inferCountry, normalizePlace } from './geography.js';
 import { roleArea, profileRoleAreas } from './roleDiscovery.js';
 
-export const VERSION = '6.0.1';
+export const VERSION = '6.0.2';
 
 export function roleFamily(title: string): 'software' | 'data' | 'other' {
   if (/\b(?:data|analytics|machine learning|ml|ai|artificial intelligence|deep learning|nlp|cv|computer vision|bi|business intelligence|statistician|quantitative)\b/i.test(title)) return 'data';
@@ -63,7 +63,7 @@ export type RankResult = {
   matchedSkills?: string[];
   missingSkills?: string[];
   confidence?: string;
-  scoreDetails?: { dutyRankingAdjustment: number; unverifiedPoints: number; relevanceScore: number; seniorityPenalty: number; candidateSeniority: string | null; jobSeniority: string | null; semanticStatus: 'embedded' | 'keyword-only'; responsibilityMatches: ResponsibilityMatch[]; scoreCap: number | null; scoreCapReasons: string[]; skillEvidence: Array<{skill:string;source:'demonstrated'|'declared'|'unverified'}>; components: Array<{key:string;label:string;points:number;maxPoints:number;reason:string; unverified?:boolean}> };
+  scoreDetails?: { dutyRankingAdjustment: number; unverifiedPoints: number; evidenceScore: number; relevanceScore: number; seniorityPenalty: number; candidateSeniority: string | null; jobSeniority: string | null; semanticStatus: 'embedded' | 'keyword-only'; responsibilityMatches: ResponsibilityMatch[]; scoreCap: number | null; scoreCapReasons: string[]; skillEvidence: Array<{skill:string;source:'demonstrated'|'declared'|'unverified'}>; components: Array<{key:string;label:string;points:number;maxPoints:number;reason:string; unverified?:boolean}> };
 };
 
 function normalizeSkillSet(skills: string[]): Set<string> {
@@ -527,6 +527,7 @@ export async function rankJobsBatch(
        {key:'location',label:'Location',points:location,maxPoints:5,reason:locationReason},
      ];
     const unverifiedPoints = components.reduce((total, component) => total + (component.unverified ? component.points : 0), 0);
+    const evidenceScore = Math.min(fitScore, Math.max(0, relevanceScore - unverifiedPoints - penalty));
     return {
       fitScore,
       breakdown,
@@ -536,7 +537,7 @@ export async function rankJobsBatch(
       matchedSkills,
        missingSkills,
         confidence: !thin && vec.size && job.descriptionQuality === 'full' && responsibilityMatches.length ? 'Medium' : 'Low',
-          scoreDetails: { dutyRankingAdjustment: 0, unverifiedPoints, relevanceScore, seniorityPenalty: penalty, candidateSeniority: profileSen, jobSeniority: jobSen, semanticStatus: vec.size ? 'embedded' : 'keyword-only', responsibilityMatches, scoreCap, scoreCapReasons, skillEvidence, components },
+          scoreDetails: { dutyRankingAdjustment: 0, unverifiedPoints, evidenceScore, relevanceScore, seniorityPenalty: penalty, candidateSeniority: profileSen, jobSeniority: jobSen, semanticStatus: vec.size ? 'embedded' : 'keyword-only', responsibilityMatches, scoreCap, scoreCapReasons, skillEvidence, components },
     };
   });
 }
