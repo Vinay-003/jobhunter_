@@ -21,7 +21,7 @@ function heading(line: string): 'required' | 'preferred' | 'responsibilities' | 
     // Numbered headings ("## 3. Required Skills") must classify like their bare form.
     .replace(/^\d+[.)]\s*/, '').trim();
   // Some feeds append a subsection label to an all-caps responsibility heading.
-  if (/^(?:KEY |JOB |CORE )?RESPONSIBILITIES(?:\s|:)/.test(normalized)) return 'responsibilities';
+  if (/^(?:KEY |JOB |CORE )?RESPONSIBILITIES(?:\s|:)/.test(normalized) || /^key responsibilities\d+[.)]/i.test(normalized)) return 'responsibilities';
   if (/^what you['’]ll own\b/i.test(normalized)) return 'responsibilities';
   if (/^(?:as an? [\w -]{2,50} you will|the following are the observable outcomes of the individual fulfilling the role)$/i.test(normalized)) return 'responsibilities';
   if (/^(?:mandatory technical skills|minimum qualifications|qualifications and experience|skill sets|for that mission you['’]ll need)$/i.test(normalized)) return 'required';
@@ -43,12 +43,20 @@ export function formatJobDescription(jdText: string): string {
   return markdownBlocks.replace(/[^\S\r\n](?=\*\*[^*\n]{3,90}\*\*)/g, (space, offset) => {
     const label = /^\*\*[^*\n]{3,90}\*\*/.exec(markdownBlocks.slice(offset + 1))?.[0];
     return label && heading(label) ? '\n' : space;
-  }).replace(/[^\S\r\n](?=(?:(?:KEY|JOB|CORE) RESPONSIBILITIES\b|Qualifications and Experience\b|Key skills\s*:|What You['’]ll Own\b|Required Experience & Skills\b|[•◦▪·●])(?=[\s:•]|$))/g, '\n');
+  }).replace(/[^\S\r\n](?=(?:(?:Key|Job|Core) Responsibilities(?=\d+[.)]|[\s:]|$)|(?:KEY|JOB|CORE) RESPONSIBILITIES\b|Qualifications and Experience\b|Key skills\s*:|What You['’]ll Own\b|Required Experience & Skills\b|[•◦▪·●])(?=[\s:•]|\d+[.)]|$))/g, '\n');
 }
 
 export function parseJd(jdText: string): ParsedJobDescription {
   const readable = formatJobDescription(jdText);
-  const lines = [...readable.matchAll(/[^\n]+/g)].map(match => ({ raw: match[0], start: match.index, end: match.index + match[0].length }));
+  const lines = [...readable.matchAll(/[^\n]+/g)].flatMap(match => {
+    // HTML feeds sometimes glue a section heading to the preceding sentence.
+    const suffix = /(?:What You['’]ll Do|What You Will Do|What We['’]re Looking For)\s*:?\s*$/.exec(match[0]);
+    const split = suffix?.index ?? 0;
+    return split
+      ? [{ raw: match[0].slice(0, split), start: match.index, end: match.index + split },
+         { raw: match[0].slice(split), start: match.index + split, end: match.index + match[0].length }]
+      : [{ raw: match[0], start: match.index, end: match.index + match[0].length }];
+  });
   const explicit = jdText.match(/^(?:job\s*title|title|role)\s*[:\-]\s*(.+)$/im);
   const first = lines[0]?.raw.replace(/^#+\s*/, '').trim() ?? '';
   const title = (explicit?.[1] ?? (first.length <= 100 && !/[.!?]\s/.test(first) ? first : '')).trim().slice(0, 120) || null;
