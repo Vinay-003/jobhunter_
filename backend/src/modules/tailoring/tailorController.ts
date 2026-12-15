@@ -18,7 +18,7 @@ import {
   type ResumeProfile,
 } from '../parsing/resumeProfile.js';
 import { scoreReadiness, VERSION as SCORER_VERSION } from '../ats/readinessScorer.js';
-import { parseJd } from '../jd/jdParser.js';
+import { parseJdWithOptionalModel } from '../jd/jdModelExtractor.js';
 import { rankJob } from '../jobs/ranking.js';
 import type { NormalizedJob } from '../../providers/jobs/JobProvider.js';
 import { uploadFile, downloadFile } from '../storage/supabaseStorage.js';
@@ -198,7 +198,7 @@ export async function getTailorSuggestionsHandler(req: Request, res: Response) {
     }
 
     const jobDescription = jobRow.description || jobRow.job_description || jobRow.snippet || '';
-    const parsedJd = parseJd(jobDescription);
+    const parsedJd = await parseJdWithOptionalModel(jobDescription);
 
     // 3. Load & parse base resume
     const resumeBuf = await loadResumeBuffer(resumeRow);
