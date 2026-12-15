@@ -115,3 +115,12 @@ services:
         value: mercury-3
       - key: PYTHON_SERVICE_URL
         sync: false
+      # ---- Optional Dataglif+JobBERT JD extraction sidecar (off by default) ----
+      # Enable only after deploying backend/python/jd_extract_service.py on a
+      # host with the HF checkpoints cached; Render free (512MB) cannot hold them.
+      - key: JD_MODEL_EXTRACTION_ENABLED
+        value: "false"
+      - key: JD_EXTRACT_SERVICE_URL
+        sync: false
+      - key: JD_EXTRACT_TIMEOUT_MS
+        value: "15000"
