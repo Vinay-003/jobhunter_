@@ -145,6 +145,17 @@ it('recovers evidence from flattened provider paragraphs and keeps typical tenur
   expect(educationEligibility(text).status).toBe('unverified');
 });
 
+it('recovers role headings glued to the preceding text or a subsection number', () => {
+  const cases = [
+    'Software Engineer\nWork with solution architectsWhat You’ll Do\n- Build Python APIs.',
+    'Software Engineer\nJob summary. Key Responsibilities1. Backend\n- Build Python APIs.',
+  ];
+  for (const description of cases) {
+    const parsed = parseJd(description);
+    expect(parsed.responsibilities).toContain('Build Python APIs.');
+  }
+});
+
 
 it('extracts inline provider duties and stops at qualifications and metadata', () => {
   const parsed = parseJd('About us: We build tools for many industries. KEY RESPONSIBILITIES Backend Engineering • Build REST APIs. • Test integration workflows. Qualifications and Experience • Familiarity with Java. Key skills: Python');
