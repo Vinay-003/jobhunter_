@@ -30,6 +30,7 @@ import {
 type BreakdownItem = { label: string; value: number };
 type ScoreDetails = {
   dutyRankingAdjustment?: number;
+  unverifiedPoints?: number;
   relevanceScore?: number;
   seniorityPenalty?: number;
   candidateSeniority?: string | null;
@@ -39,7 +40,7 @@ type ScoreDetails = {
   scoreCapReasons?: string[];
   skillEvidence?: Array<{ skill: string; source: 'demonstrated' | 'declared' | 'unverified' }>;
   responsibilityMatches?: Array<{ responsibility: string; evidence: string | null; similarity?: number; rawCosine?: number; supported?: boolean; partial?: boolean }>;
-  components?: Array<{ key?: string; label?: string; points?: number; maxPoints?: number; reason?: string }>;
+  components?: Array<{ key?: string; label?: string; points?: number; maxPoints?: number; reason?: string; unverified?: boolean }>;
 };
 
 type Job = {
@@ -296,16 +297,16 @@ function JobDetail({
               // role 15 / seniority 15 / domain 10 / location 5). Never treat
               // small point values as 0-1 fractions (roleTitle=1 showed as 100).
               const component = job.scoreDetails?.components?.find(entry => entry.key === item.label);
-              const unverified = item.label === 'responsibilitySemantic' &&
+              const legacyUnverified = item.label === 'responsibilitySemantic' && !component?.unverified &&
                 job.scoreDetails?.responsibilityMatches?.length === 0;
               const max = component?.maxPoints ?? BREAKDOWN_MAX[item.label] ?? 100;
               const shown = component?.points ?? item.value;
               const pct = max > 0 ? Math.max(4, Math.min(100, (shown / max) * 100)) : 4;
               return (
                  <div key={`${item.label}-${index}`} className="jobs-breakdown__row">
-                  <div className="flex items-center justify-between gap-3"><span className="truncate text-[10px] capitalize text-slate-500">{component?.label ?? item.label.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}</span><span className="text-[11px] font-semibold text-slate-300">{unverified ? 'Unverified' : <>{shown}<span className="text-slate-600">/{max}</span></>}</span></div>
+                  <div className="flex items-center justify-between gap-3"><span className="truncate text-[10px] capitalize text-slate-500">{component?.label ?? item.label.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}</span><span className="text-[11px] font-semibold text-slate-300">{legacyUnverified ? 'Unverified' : <>{component?.unverified && 'Unverified · '}{shown}<span className="text-slate-600">/{max}</span></>}</span></div>
                    {component?.reason && <p className="mt-1 text-xs">{component.reason}</p>}
-                  {!unverified && <div className="mt-2 h-1 overflow-hidden rounded-full jobs-meter"><div className="h-full rounded-full" style={{ width: `${pct}%` }} /></div>}
+                  {!legacyUnverified && !component?.unverified && <div className="mt-2 h-1 overflow-hidden rounded-full jobs-meter"><div className="h-full rounded-full" style={{ width: `${pct}%` }} /></div>}
                 </div>
               );
             })}
@@ -313,6 +314,7 @@ function JobDetail({
         </div>
       )}
 
+      {Boolean(job.scoreDetails?.unverifiedPoints) && <p className="mt-2 text-xs">The fit score includes {job.scoreDetails?.unverifiedPoints} points for criteria that could not be verified. Best match sorts by verified points.</p>}
       {Boolean(job.scoreDetails?.dutyRankingAdjustment) && (
         <p className="mt-2 text-xs">Best match ranks this job {job.scoreDetails?.dutyRankingAdjustment} points lower because {job.scoreDetails?.responsibilityMatches?.length ? 'the listed duties have no direct résumé evidence' : 'the listing has no verifiable duties'}. The fit score shown above still reflects the breakdown.</p>
       )}
@@ -827,7 +829,7 @@ export default function JobsPage() {
         const db = Date.parse(b.postedAt || '') || 0;
         return (db - da) || (scoreOf(b) - scoreOf(a));
       }
-      const priority = (job: Job) => scoreOf(job) - (job.scoreDetails?.dutyRankingAdjustment ?? 0);
+      const priority = (job: Job) => scoreOf(job) - (job.scoreDetails?.unverifiedPoints ?? job.scoreDetails?.dutyRankingAdjustment ?? 0);
       return (priority(b) - priority(a)) || (scoreOf(b) - scoreOf(a)) || ((a.eligibility?.status === 'eligible' ? 0 : 1) - (b.eligibility?.status === 'eligible' ? 0 : 1));
     });
   }, [jobs, prefs.minScore, searchText, listLocation, sortBy]);
@@ -1063,7 +1065,7 @@ export default function JobsPage() {
       {error && <div role="alert" className="rounded-2xl border border-rose-400/15 bg-rose-400/[0.05] p-4 text-xs text-rose-200">{typeof error === 'string' ? error : JSON.stringify(error)}</div>}
        {resumeLoadError && <div role="alert">Could not load your resumes: {resumeLoadError} <button type="button" className="jh-button-ghost" onClick={() => setResumeReload(value => value + 1)}>Retry loading resumes</button></div>}
       {showFilters&&<label className="block text-xs text-slate-400" htmlFor="job-unknown-locations"><input id="job-unknown-locations" name="job-unknown-locations" type="checkbox" checked={includeUnknownLocations} onChange={e=>setIncludeUnknownLocations(e.target.checked)}/> Include jobs with unverified applicant location (India-only searches always require confirmed location eligibility)</label>}
-       {(runId || sources.length > 0 || Object.keys(rejectedReasons).length > 0) && <details className="jobs-diagnostics"><summary>Search coverage and provider details {sources.some(s => String(s.status).toLowerCase().includes('error')) ? '· some providers had issues' : sources.some(s => s.fallbackReason === 'budgetLimited' || s.status === 'budgetLimited') ? ' · provider budget reached' : ''}</summary><div className="jobs-diagnostics__body"><p>{total} ranked. {jobs.length} loaded. {visibleJobs.length} shown. A job can count under more than one exclusion reason.</p>{sources.length > 0 ? <div className="mt-1 space-y-1">{sources.map((source, index) => <p key={`${displayValue(source.provider)}-${index}`} className="break-words"><strong>{displayValue(source.provider) || 'Provider unavailable'}</strong>: {displayValue(source.status) || 'status unavailable'} · {source.cacheHit === undefined ? 'cache unknown' : `cache ${displayValue(source.cacheHit)}`} · fetched {source.fetchedCount === undefined ? 'unknown' : displayValue(source.fetchedCount)}{displayValue(source.location) ? ` · ${displayValue(source.location)}` : ''}{displayValue(source.page) ? ` · page ${displayValue(source.page)}` : ''}{displayValue(source.fallbackReason) ? ` · fallback: ${displayValue(source.fallbackReason)}` : ''}{displayValue(source.errorCode) ? ` · error: ${displayValue(source.errorCode)}` : ''}</p>)}</div> : <p>Sources unavailable.</p>}{Object.keys(rejectedReasons).length > 0 && <p>Excluded: {Object.entries(rejectedReasons).map(([reason, count]) => `${displayValue(reason)} (${count})`).join(', ')}</p>}{lastRunDiagnostics.queries?.length ? <details><summary>Queries used ({lastRunDiagnostics.queries.length})</summary><pre>{JSON.stringify(lastRunDiagnostics.queries, null, 2)}</pre></details> : null}</div></details>}
+       {(runId || sources.length > 0 || Object.keys(rejectedReasons).length > 0) && <details className="jobs-diagnostics"><summary>Search coverage and provider details {sources.some(s => String(s.status).toLowerCase().includes('error')) ? '· some providers had issues' : sources.some(s => s.fallbackReason === 'budgetLimited' || s.status === 'budgetLimited') ? ' · provider budget reached' : ''}</summary><div className="jobs-diagnostics__body"><p>{lastRunDiagnostics.stages && <>{lastRunDiagnostics.stages.fetched} fetched entries. {lastRunDiagnostics.stages.unique} unique listings. {lastRunDiagnostics.stages.passedInitialFilters} passed initial filters. </>}{total} ranked. {jobs.length} loaded. {visibleJobs.length} shown. A job can count under more than one exclusion reason.</p>{sources.length > 0 ? <div className="mt-1 space-y-1">{sources.map((source, index) => <p key={`${displayValue(source.provider)}-${index}`} className="break-words"><strong>{displayValue(source.provider) || 'Provider unavailable'}</strong>: {displayValue(source.status) || 'status unavailable'} · {source.cacheHit === undefined ? 'cache unknown' : `cache ${displayValue(source.cacheHit)}`} · fetched {source.fetchedCount === undefined ? 'unknown' : displayValue(source.fetchedCount)}{displayValue(source.location) ? ` · ${displayValue(source.location)}` : ''}{displayValue(source.page) ? ` · page ${displayValue(source.page)}` : ''}{displayValue(source.fallbackReason) ? ` · fallback: ${displayValue(source.fallbackReason)}` : ''}{displayValue(source.errorCode) ? ` · error: ${displayValue(source.errorCode)}` : ''}</p>)}</div> : <p>Sources unavailable.</p>}{Object.keys(rejectedReasons).length > 0 && <p>Excluded: {Object.entries(rejectedReasons).map(([reason, count]) => `${displayValue(reason)} (${count})`).join(', ')}</p>}{lastRunDiagnostics.queries?.length ? <details><summary>Queries used ({lastRunDiagnostics.queries.length})</summary><pre>{JSON.stringify(lastRunDiagnostics.queries, null, 2)}</pre></details> : null}</div></details>}
 
        {loading || refreshing || loadingResumes ? (
         // Ranking can run 25–50 s behind provider scrapes + embeds — show a

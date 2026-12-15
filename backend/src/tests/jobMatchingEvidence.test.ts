@@ -37,15 +37,15 @@ Technical Requirements:
 - MuleSoft.
 - PostgreSQL.`)], { embeddingProvider: sameVector, preferences: { locations: ['India'] } });
   expect(result.scoreDetails?.responsibilityMatches.map(item => item.supported)).toEqual([false, false, false, true]);
-  expect(result.breakdown.responsibilitySemantic).toBe(6);
+  expect(result.breakdown.responsibilitySemantic).toBe(4);
   expect(result.matchedSkills).toContain('Java');
   expect(result.missingSkills).toEqual(expect.arrayContaining(['AWS S3', 'MuleSoft']));
   expect(result.scoreDetails?.skillEvidence).toContainEqual({ skill: 'Java', source: 'declared' });
 });
 
-test('a description with no responsibilities cannot earn responsibility points', async () => {
+test('missing duties receive provisional points without claiming evidence', async () => {
   const [result] = await rankJobsBatch(profile, [job('A backend engineering vacancy with Python and AWS in a software platform and a broad product overview.')], { embeddingProvider: sameVector });
-  expect(result.breakdown.responsibilitySemantic).toBe(0);
+  expect(result.breakdown.responsibilitySemantic).toBe(15);
   expect(result.scoreDetails?.responsibilityMatches).toEqual([]);
 });
 

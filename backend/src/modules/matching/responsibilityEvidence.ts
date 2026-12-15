@@ -101,6 +101,6 @@ export function responsibilityMatches(
   return matches;
 }
 
-export function responsibilityPoints(matches: ResponsibilityMatch[]): number {
-  return matches.length ? Math.round(25 * matches.reduce((total, match) => total + (match.supported ? 1 : match.partial ? 0.5 : 0), 0) / matches.length) : 0;
+export function responsibilityPoints(matches: ResponsibilityMatch[], maxPoints = 25): number {
+  return matches.length ? Math.round(maxPoints * matches.reduce((total, match) => total + (match.supported ? 1 : match.partial ? 0.5 : 0), 0) / matches.length) : 0;
 }

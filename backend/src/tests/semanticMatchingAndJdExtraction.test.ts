@@ -97,7 +97,7 @@ Required Skills:
 
     // Required skill score must not be 30/30 (it was 30 previously!)
     expect(ranked.breakdown.requiredSkill).toBeLessThanOrEqual(15);
-    expect(ranked.fitScore).toBeLessThanOrEqual(45);
+    expect(ranked.fitScore - (ranked.scoreDetails?.unverifiedPoints ?? 0)).toBeLessThanOrEqual(45);
   });
 
   test('providerSkills from metadata are included in job skills and evaluation', async () => {

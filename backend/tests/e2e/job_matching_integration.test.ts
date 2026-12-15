@@ -80,7 +80,7 @@ ${outOfScope[index - fixtures.length]?.restriction ?? ''}`,
       expect(match.title).toBe(fixtures[index].title);
       expect(match.matchedSkills).toEqual(expect.arrayContaining(fixtures[index].skills));
       expect(match.scoreDetails.responsibilityMatches.map((entry: { supported: boolean }) => entry.supported)).toEqual([true, false]);
-      expect(match.breakdown.responsibilitySemantic).toBe(13);
+      expect(match.breakdown.responsibilitySemantic).toBe(8);
       const subtotal = match.scoreDetails.components.reduce((sum: number, entry: { points: number }) => sum + entry.points, 0);
       expect(Number(match.fitScore)).toBe(Math.min(match.scoreDetails.scoreCap ?? 100, Math.max(0, subtotal - match.scoreDetails.seniorityPenalty)));
       expect(page.nextOffset).toBe(1);

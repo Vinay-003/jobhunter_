@@ -78,8 +78,8 @@ Required Skills & Qualifications:
       },
     });
 
-    expect(result.breakdown.domainEducation).toBe(10);
-    expect(result.evidence).toContain('The listing accepts a degree in progress in the stated field');
+    expect(result.breakdown.domainEducation).toBeUndefined();
+    expect(result.evidence).toContain('Education aligns with the stated criterion');
   });
 
   test('no education points are awarded when the job has no degree requirement', async () => {
@@ -101,11 +101,11 @@ Required:
       },
     });
 
-    expect(result.breakdown.domainEducation).toBe(0);
-    expect(result.evidence).toContain('No explicit degree requirement found in the posting');
+    expect(result.breakdown.domainEducation).toBeUndefined();
+    expect(result.evidence).toContain('Education criteria unavailable or unstated');
   });
 
-  test('role title without explicit seniority (e.g. Full Stack Developer) gets 8/15 baseline points instead of 0', async () => {
+  test('role title without explicit seniority (e.g. Full Stack Developer) receives full provisional seniority points', async () => {
     const dmcJd = `Title: Full Stack Developer
 Responsibilities:
 - Develop web applications using React and Node.js.
@@ -124,7 +124,7 @@ Required:
       },
     });
 
-    expect(result.breakdown.seniority).toBe(8);
+    expect(result.breakdown.seniority).toBe(15);
   });
 
   test('unstructured job descriptions do not claim responsibility coverage', async () => {
@@ -142,7 +142,7 @@ Required:
       },
     });
 
-    expect(result.breakdown.responsibilitySemantic).toBe(0);
+    expect(result.breakdown.responsibilitySemantic).toBe(15);
     expect(result.evidence.some(e => e.includes('No explicit responsibilities'))).toBe(true);
   });
 
@@ -168,8 +168,8 @@ Node.js, PostgreSQL`;
       },
     });
 
-    expect(result.breakdown.domainEducation).toBe(0);
-    expect(result.evidence).toContain('Required degree or field not evidenced');
+    expect(result.breakdown.domainEducation).toBeUndefined();
+    expect(result.evidence).toContain('Résumé conflicts with a mandatory education criterion');
   });
 
   test('semantically supported skills are recognized and awarded credit', async () => {

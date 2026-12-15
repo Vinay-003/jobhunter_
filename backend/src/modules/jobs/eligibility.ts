@@ -1,5 +1,6 @@
 import type { NormalizedJob } from '../../providers/jobs/JobProvider.js';
 import type { ResumeProfile } from '../parsing/resumeProfile.js';
+import { educationEligibility } from './educationEligibility.js';
 import { parseJd } from '../jd/jdParser.js';
 import { detectJobSeniority, roleFamily } from './ranking.js';
 import { inferCountry, normalizePlace, countryAliases, isIndiaOnlyLocationSearch, canApplyFromIndia } from './geography.js';
@@ -55,11 +56,17 @@ export function eligibleJob(job: NormalizedJob, candidateLevel: string | null | 
     const wanted = prefs.targetRoles.map(roleArea);
     const actual = roleArea(job.title);
     if (actual !== 'generic' && !wanted.includes('generic') && !wanted.includes(actual) && !(wanted.includes('fullstack') && ['backend','frontend'].includes(actual))) {
-      blockers.push('Outside requested role specialization');
+      const adjacent = actual === 'fullstack' && wanted.some(area => area === 'backend' || area === 'frontend');
+      (adjacent ? unknown : blockers).push('Outside requested role specialization');
     }
   }
   const level = detectJobSeniority(job.title, job.description);
-  if (['intern', 'entry'].includes(normalizeSeniority(candidateLevel) ?? '') && (level === 'senior' || level === 'principal')) blockers.push('Explicit senior role');
+  if (['intern', 'entry'].includes(normalizeSeniority(candidateLevel) ?? '') && (level === 'senior' || level === 'principal')) {
+    const titledLevel = detectJobSeniority(job.title);
+    (titledLevel === 'senior' || titledLevel === 'principal' ? blockers : unknown).push(
+      titledLevel === 'senior' || titledLevel === 'principal' ? 'Explicit senior role' : 'Description suggests senior scope',
+    );
+  }
   const isExperienced = ['senior', 'principal', 'mid'].includes(normalizeSeniority(candidateLevel) ?? '') ||
     (typeof candidate?.totalExperienceYears === 'number' && candidate.totalExperienceYears >= 2) ||
     (typeof candidate?.employmentYears === 'number' && candidate.employmentYears >= 2) ||
@@ -73,10 +80,10 @@ export function eligibleJob(job: NormalizedJob, candidateLevel: string | null | 
   if (prefs.workModes.length && mode && !prefs.workModes.map(s => s.toLowerCase().replace('on-site','onsite')).includes(mode)) blockers.push('Work mode differs');
   if (prefs.workModes.length && !mode) unknown.push('Work mode unavailable');
 
-  const explicitRequirement = /\b(?:required|requires?|minimum|must have|at least|years?\s+of|professional experience|exp\.?\s*[:=-]?|experience\s*[:=-]?)\b/i.test(description);
-  const years = explicitRequirement ? parseJd(`Job title: ${job.title}\n${description}`).minYears : null;
+  const experience = parseJd(description).experienceEvidence;
+  const years = experience?.min ?? null;
   if (years !== null && years !== undefined) {
-    const fullTime = /\b(?:full[- ]?time|professional|industry)\b/i.test(description);
+    const fullTime = experience?.professionalOnly === true;
     const observed = candidate?.professionalYears ?? (fullTime ? candidate?.employmentYears : candidate?.totalExperienceYears) ?? (
       typeof candidate?.employmentYears === 'number'
         ? candidate.employmentYears
@@ -86,38 +93,17 @@ export function eligibleJob(job: NormalizedJob, candidateLevel: string | null | 
     if (typeof observed !== 'number' || !Number.isFinite(observed)) unknown.push(`Professional tenure for ${years}+ years requirement unavailable`);
     else if (observed < years) {
       const gap = years - observed;
-      if (gap > 1.25 && (observed < 2 || observed < years * 0.75)) {
+      if (experience?.mandatory && gap > 1.25 && (observed < 2 || observed < years * 0.75)) {
         blockers.push(`Requires ${years}+ professional years; observed ${observed}`);
       } else {
-        unknown.push(`Requires ${years}+ professional years; observed ${observed}`);
+        unknown.push(`${experience?.mandatory ? 'Requires' : 'Lists'} ${years}+ years of experience; observed ${observed}`);
       }
     }
   }
   if (job.descriptionQuality === 'snippet' && years === null && !/\b(?:degree|bachelor|master|security clearance)\b/i.test(description)) unknown.push('Qualification details unavailable in snippet');
-  if (/\b(?:completed|earned|obtained|graduated|hold(?:s|ing)?)\b.{0,45}\b(?:bachelor(?:'s)?|master(?:'s)?|degree|phd)\b|\b(?:bachelor(?:'s)?|master(?:'s)?|degree|phd)\b.{0,45}\b(?:completed|required|earned|obtained)\b/i.test(description)) {
-    const education = candidate?.education ?? [];
-    const requestedLevel = /\b(?:phd|doctorate)\b/i.test(description) ? 'doctorate' : /\b(?:master(?:'s)?|msc|m\.?s\.?|ms|mtech)\b/i.test(description) ? 'master' : /\b(?:bachelor(?:'s)?|btech|bsc|b\.?s\.?|bs)\b/i.test(description) ? 'bachelor' : null;
-    const requestedField = description.match(/\b(?:in|of)\s+([a-z\s]+(?:science|technology|engineering|mathematics|analytics|statistics))\b/i)?.[1]?.toLowerCase()?.trim();
-    const completed = education.some(entry => {
-      const degree = (entry.degree ?? '').toLowerCase();
-      const level = /\b(?:phd|doctor|d\.?phil)\b/i.test(degree)
-        ? 'doctorate'
-        : /\b(?:master|m\.?tech|m\.?sc|m\.?s\.?|ms|mba|mca)\b/i.test(degree)
-        ? 'master'
-        : /\b(?:bachelor|b\.?tech|b\.?sc|b\.?s\.?|bs|b\.?e\.?|bca)\b/i.test(degree)
-        ? 'bachelor'
-        : null;
-      const field = (entry.field ?? '').toLowerCase();
-      const levelMatches = !requestedLevel || level === requestedLevel || (requestedLevel === 'bachelor' && (level === 'master' || level === 'doctorate'));
-      const fieldMatches = !requestedField ||
-        field.includes(requestedField) ||
-        requestedField.includes(field) ||
-        (/\b(?:computer|software|data|analytics|math|statistics|engineering|tech|stem)\b/i.test(field) &&
-         /\b(?:computer|software|data|analytics|math|statistics|engineering|tech|stem|related)\b/i.test(requestedField));
-      return (entry.completed === true || (entry as any).status === 'completed') && levelMatches && fieldMatches;
-    });
-    if (!completed) unknown.push('Completed degree, level or requested field unverified');
-  }
+  const education = educationEligibility(description, candidate?.education);
+  if (education.status === 'mismatch' && job.descriptionQuality === 'full') blockers.push(education.reason);
+  else if (education.status === 'mismatch' || education.status === 'unverified') unknown.push(education.reason);
 
   const location = job.location ?? '';
   if (isIndiaOnlyLocationSearch(prefs.locations)) {

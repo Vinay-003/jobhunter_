@@ -38,7 +38,10 @@ export function canApplyFromIndia(location: string, workMode: string | null, des
   const worldwide = worldwideLocation.test(scope);
   const remote = /\bremote\b/i.test(location) || workMode?.toLowerCase() === 'remote' || worldwide ||
     /\b(?:fully remote|100% remote|work remotely|(?:this|the) role is remote)\b/i.test(description);
-  if (!remote) return country === 'india';
+  if (!remote) {
+    const advertisedLocation = description.match(/\b(?:job location|work location|location)\s*:\s*([^.!?;\n]{1,100})/i)?.[1];
+    return (country ?? inferCountry(advertisedLocation)) === 'india';
+  }
 
   const hiringRegions = [...description.matchAll(applicantGeography)]
     .map(match => match[1].replace(/\s+(?:are|may|can|must|will|to)\b.*$/i, '').trim());

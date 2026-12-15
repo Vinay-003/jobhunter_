@@ -27,12 +27,12 @@ describe('recommendation ranking regressions', () => {
     expect(rank.breakdown.roleTitle).toBe(0);
     expect(rank.confidence).toBe('Low');
   });
-  test('education requires verified completion and field for full points', async () => {
+  test('education completion is reported outside the fit score', async () => {
     const j = job('Frontend Engineer', 'Bachelor degree in Computer Science required');
     const pending = await rankJobsBatch(profile({ education: [{ degree: 'Bachelor', field: 'Computer Science', completed: null }] }), [j], { embeddingProvider: { modelId: 'mock-test', embed: async ({ texts }: any) => ({ vectors: texts.map(() => [1, 0]), modelId: 'mock-test', dimension: 2 }) } });
     const verified = await rankJobsBatch(profile({ education: [{ degree: 'Bachelor', field: 'Computer Science', completed: true }] }), [j], { embeddingProvider: { modelId: 'mock-test', embed: async ({ texts }: any) => ({ vectors: texts.map(() => [1, 0]), modelId: 'mock-test', dimension: 2 }) } });
-    expect(pending[0].breakdown.domainEducation).toBe(5);
-    expect(verified[0].breakdown.domainEducation).toBe(10);
+    expect(pending[0].evidence).toContain("Education criterion needs verification");
+    expect(verified[0].evidence).toContain("Education aligns with the stated criterion");
   });
   test('country matching is symmetric and remote residency supports multiple countries', () => {
     expect(eligibleJob({ ...job('Frontend Engineer', 'Remote US or Canada residents only'), location: 'Remote' }, 'entry', prefs({ locations: ['Canada'] })).status).toBe('eligible');

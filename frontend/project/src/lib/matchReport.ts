@@ -171,8 +171,9 @@ export function buildMatchReport(input: {
 
     if (breakdownList.length) {
       for (const b of breakdownList) {
-        const unverified = b.key === 'responsibilitySemantic' && details.responsibilityMatches?.length === 0;
-        lines.push(`- **${b.label}:** ${unverified ? 'Unverified' : `${Math.round(b.value)} / ${b.max} pts`}`);
+        const component = details.components?.find((item: { key: string; unverified?: boolean }) => item.key === b.key);
+        const unverified = component?.unverified || b.key === 'responsibilitySemantic' && details.responsibilityMatches?.length === 0;
+        lines.push(`- **${b.label}:** ${unverified ? component?.unverified ? 'Unverified (full points by policy)' : 'Unverified' : `${Math.round(b.value)} / ${b.max} pts`}`);
       }
     } else {
       lines.push('- *Detailed score component breakdown was not stored for this entry.*');

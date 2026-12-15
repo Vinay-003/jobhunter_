@@ -6,6 +6,7 @@ export type ParsedJobDescription = {
   requiredSkills: string[]; preferredSkills: string[]; responsibilities: string[];
   yearsExperience: number | null; minYears?: number | null; maxYears?: number | null;
   requirementGroups?: RequirementGroup[]; responsibilityEvidence?: Array<{ text: string; start: number; end: number; confidence: number }>;
+  experienceEvidence?: { text: string; min: number; max: number | null; mandatory: boolean; professionalOnly: boolean };
   domainTerms: string[]; rawText: string;
 };
 const DOMAINS = ['fintech', 'healthcare', 'e-commerce', 'ecommerce', 'saas', 'cloud', 'ai', 'ml', 'machine learning', 'data', 'security', 'devops', 'blockchain', 'gaming', 'edtech'];
@@ -23,18 +24,30 @@ function heading(line: string): 'required' | 'preferred' | 'responsibilities' | 
   if (/^(?:KEY |JOB |CORE )?RESPONSIBILITIES(?:\s|:)/.test(normalized)) return 'responsibilities';
   if (/^what you['’]ll own\b/i.test(normalized)) return 'responsibilities';
   if (/^(?:as an? [\w -]{2,50} you will|the following are the observable outcomes of the individual fulfilling the role)$/i.test(normalized)) return 'responsibilities';
-  if (/^(?:mandatory technical skills|skill sets|for that mission you['’]ll need)$/i.test(normalized)) return 'required';
+  if (/^(?:mandatory technical skills|minimum qualifications|qualifications and experience|skill sets|for that mission you['’]ll need)$/i.test(normalized)) return 'required';
   if (/^(?:career page|what else do you need to know)$/i.test(normalized)) return 'other';
+  if (/^(?:how you['’]ll make an impact|your contribution and influence)$/i.test(normalized)) return 'responsibilities';
+  if (/^what will help you thrive in this role$/i.test(normalized)) return 'preferred';
+  if (/^(?:the difference you['’]ll make|about (?!the role$).+)$/i.test(normalized)) return 'other';
   const classified = HEADINGS.find(([pattern]) => pattern.test(normalized));
   if (classified) return classified[1];
   if (/^(?:you['’]ll work directly across|what makes you a strong fit)$/i.test(normalized)) return 'other';
-  if (/^#{1,6}\s/.test(line) || /^(?:benefits|what we offer|qualifications and experience|success measures|non.technical requirements|about us|role overview|overview|company|location|compensation|education|application process|who we are|job details|application question\(s\))$/i.test(normalized)) return 'other';
+  if (/^#{1,6}\s/.test(line) || /^(?:benefits|what we offer|success measures|non.technical requirements|about us|role overview|overview|company|location|compensation|education|application process|who we are|job details|application question\(s\))$/i.test(normalized)) return 'other';
   if (/^(?:key skills|work experience|employment type|work mode|job location)\s*:/i.test(normalized)) return 'other';
   return null;
 }
-export function parseJd(jdText: string): ParsedJobDescription {
+export function formatJobDescription(jdText: string): string {
   // Preserve character offsets while recovering inline feed headings and bullets.
-  const readable = jdText.replace(/[^\S\r\n](?=(?:(?:KEY|JOB|CORE) RESPONSIBILITIES\b|Qualifications and Experience\b|Key skills\s*:|What You['’]ll Own\b|Required Experience & Skills\b|[•◦▪·●])(?=[\s:•]|$))/g, '\n');
+  const markdownBlocks = jdText.replace(/(\*\*[^*\n]{3,90}\*\*)([ \t]+)/g, (block, label, space, offset) =>
+    heading(label) && (offset === 0 || /\s/.test(jdText[offset - 1])) ? label + '\n' + space.slice(1) : block);
+  return markdownBlocks.replace(/[^\S\r\n](?=\*\*[^*\n]{3,90}\*\*)/g, (space, offset) => {
+    const label = /^\*\*[^*\n]{3,90}\*\*/.exec(markdownBlocks.slice(offset + 1))?.[0];
+    return label && heading(label) ? '\n' : space;
+  }).replace(/[^\S\r\n](?=(?:(?:KEY|JOB|CORE) RESPONSIBILITIES\b|Qualifications and Experience\b|Key skills\s*:|What You['’]ll Own\b|Required Experience & Skills\b|[•◦▪·●])(?=[\s:•]|$))/g, '\n');
+}
+
+export function parseJd(jdText: string): ParsedJobDescription {
+  const readable = formatJobDescription(jdText);
   const lines = [...readable.matchAll(/[^\n]+/g)].map(match => ({ raw: match[0], start: match.index, end: match.index + match[0].length }));
   const explicit = jdText.match(/^(?:job\s*title|title|role)\s*[:\-]\s*(.+)$/im);
   const first = lines[0]?.raw.replace(/^#+\s*/, '').trim() ?? '';
@@ -42,7 +55,7 @@ export function parseJd(jdText: string): ParsedJobDescription {
   const levelText = title ?? '';
   const seniority: ParsedJobDescription['seniority'] = detectSeniority(levelText, jdText);
   let section: 'required' | 'preferred' | 'responsibilities' | 'other' = 'other';
-  let explicitSections = false;
+  const experience: NonNullable<ParsedJobDescription['experienceEvidence']>[] = [];
   const groups: RequirementGroup[] = [];
   const responsibilityEvidence: NonNullable<ParsedJobDescription['responsibilityEvidence']> = [];
   const pushGroups = (unit: string, required: boolean, confidence: number, start: number, end: number) => {
@@ -59,12 +72,36 @@ export function parseJd(jdText: string): ParsedJobDescription {
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     const nextSection = heading(line.raw);
-    if (nextSection) { section = nextSection; explicitSections = true; continue; }
+    if (nextSection) { section = nextSection; continue; }
     const inline = line.raw.match(/^\s*(required|must.have|minimum|essential|preferred|desired|nice.to.have|good.to.have|bonus)\s*:\s*(.+)$/i);
     if (inline) section = /preferred|desired|nice|good|bonus/i.test(inline[1]) ? 'preferred' : 'required';
     const bulletPattern = /^\s*(?:[•\-*◦▪·●○■□▶►⁃–—✓✔➤➔]\s*|\d+[.)]\s+)/;
     const content = (inline?.[2] ?? line.raw).replace(bulletPattern, '').trim();
     const isBullet = bulletPattern.test(line.raw) || (index > 0 && /^\s*[-•]\s*$/.test(lines[index - 1].raw));
+    const prose = [...content.matchAll(/[^.!?]+(?:[.!?]+|$)/g)];
+    {
+      const tenureClause = content.match(/(?:typically\s*:?\s*-?\s*|(?:minimum|at least)\s+)?\b\d{1,2}\s*(?:(?:[-–—]|to)\s*\d{1,2})?\+?\s*(?:years?|yrs?)(?:['’])?\s+(?:of\s+)?(?:[\w-]+\s+){0,5}experience\b/i)?.[0] ?? content;
+      const tenure = yearRequirement(tenureClause.replace(/(?<=\d)[’'](?=\s+experience)|(?<=years)[’'](?=\s+experience)/gi, ''));
+      const label = /\b(?:required|requires?|minimum|must have|at least)\b|^experience\s*[:=-]/i.test(content.length < 240 ? content : tenureClause);
+      if (tenure.min !== null && section !== 'preferred' &&
+          !/\b(?:is (?:an? )?(?:advantage|plus|bonus|preferred)|preferred|nice to have)\b/i.test(content)) {
+        experience.push({
+          text: tenureClause, min: tenure.min, max: tenure.max,
+          mandatory: (label || section === 'required') && !/\btypically\b/i.test(content),
+          professionalOnly: /\b(?:full[- ]time|professional|industry)\b/i.test(tenureClause),
+        });
+      }
+    }
+    if (section === 'responsibilities' && !isBullet && prose.length > 1) {
+      for (const sentence of prose) {
+        const duty = sentence[0].trim();
+        if (!/^(?:roles (?:in this family )?|responsibilities include |you (?:will|can) )?(?:design|develop|build|execute|test|implement|support|maintain|integrate|deploy|collaborate|manage)\b|^responsibilities include\b/i.test(duty)) continue;
+        const start = line.start + line.raw.indexOf(content) + sentence.index + sentence[0].indexOf(duty);
+        responsibilityEvidence.push({ text: duty, start, end: start + duty.length, confidence: .8 });
+      }
+      continue;
+    }
+
     if ((section === 'responsibilities' && (isBullet || /^(?:you will|design|build|develop|maintain|implement|collaborate|own|assist|work|support|learn|participate|contribute|help|create|write|test|debug|integrate|deploy|optimize|analyze|manage|handle|coordinate|review|document|setup|configure)\b/i.test(content)) || /^(?:you will|you(?:'|’)ll|responsible for|in this role,? you will)\b/i.test(content)) && content.length > 10) {
       if (content.includes(' – ') || content.includes(' - ')) {
         const subItems = content.split(/\s+[–—-]\s+/).map(s => s.trim()).filter(s => s.length > 10);
@@ -78,6 +115,9 @@ export function parseJd(jdText: string): ParsedJobDescription {
       } else {
         responsibilityEvidence.push({ text: content, start: line.start, end: line.end, confidence: 1 });
       }
+    }
+    if (section === 'other' && /^(?:you (?:must|need to) have|we require|must have|required experience with)\b/i.test(content)) {
+      pushGroups(content, true, .8, line.start, line.end);
     }
     if (section !== 'required' && section !== 'preferred') {
       tableActive = false;
@@ -120,10 +160,10 @@ export function parseJd(jdText: string): ParsedJobDescription {
   }
   const requiredSkills = [...new Set(groups.filter(group => group.required).flatMap(group => [...group.allOf, ...group.anyOf]))];
   const preferredSkills = [...new Set(groups.filter(group => !group.required).flatMap(group => [...group.allOf, ...group.anyOf]))];
-  const years = lines.filter(line => !/^\s*(?:preferred|desired|nice|bonus)/i.test(line.raw)).map(line => yearRequirement(line.raw)).find(year => year.min !== null)
-    ?? { min: null, max: null };
+  const experienceEvidence = experience.find(item => item.mandatory) ?? experience[0];
+  const years = experienceEvidence ?? { min: null, max: null };
   return { title, seniority, requiredSkills, preferredSkills, responsibilities: responsibilityEvidence.map(item => item.text),
-    responsibilityEvidence, requirementGroups: groups, yearsExperience: years.min, minYears: years.min, maxYears: years.max,
+    responsibilityEvidence, requirementGroups: groups, experienceEvidence, yearsExperience: years.min, minYears: years.min, maxYears: years.max,
     domainTerms: DOMAINS.filter(term => new RegExp(`(?<![a-z])${term}(?![a-z])`, 'i').test(jdText)), rawText: jdText };
 }
 export default parseJd;
