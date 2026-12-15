@@ -78,6 +78,17 @@ describe('recommendation integrity', () => {
     expect(eligibleJob(job({ title: 'Frontend Engineer' }), 'junior', prefs).status).toBe('ineligible');
     expect(eligibleJob(job({ title: 'Software Engineer I' }), 'junior', prefs).status).not.toBe('ineligible');
   });
+  test('India stays strict while an explicit Indian location in the posting carries evidence', () => {
+    const prefs = effectivePreferences({ locations: ['India'] }, {});
+    expect(eligibleJob(job({ location: null, workMode: 'onsite', description: 'Job location: Pune, India.' }), 'entry', prefs).status).toBe('eligible');
+    expect(eligibleJob(job({ location: 'Berlin, Germany', workMode: 'onsite', description: 'Job location: Pune, India.' }), 'entry', prefs).status).toBe('ineligible');
+  });
+  test('mandatory education conflict blocks a full posting, while degree alternatives stay reviewable', () => {
+    const prefs = effectivePreferences({ locations: ['India'] }, {});
+    const candidate = { education: [{ degree: 'Bachelor', field: 'Computer Science', completed: true }] };
+    expect(eligibleJob(job({ descriptionQuality: 'full', description: 'Master degree required.' }), 'entry', prefs, candidate).status).toBe('ineligible');
+    expect(eligibleJob(job({ descriptionQuality: 'full', description: 'Master degree or equivalent work experience required.' }), 'entry', prefs, candidate).status).toBe('uncertain');
+  });
   test('same-source cache fallback is marked; excluded planner roles never return as fallback', () => {
     const [fallback] = markFallback([job()], 'jooble');
     expect(fallback.source).toBe('jooble');

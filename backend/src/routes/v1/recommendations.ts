@@ -10,6 +10,7 @@ import { RemotiveProvider } from '../../providers/jobs/RemotiveProvider.js';
 import { ArbeitnowProvider, arbeitnowCacheHours } from '../../providers/jobs/ArbeitnowProvider.js';
 import { JobsPipeProvider } from '../../providers/jobs/JobsPipeProvider.js';
 import { JobQueryPlanner } from '../../modules/jobs/queryPlanner.js';
+import { formatJobDescription } from '../../modules/jd/jdParser.js';
 import { rankJobsBatch, VERSION as algorithmVersion } from '../../modules/jobs/ranking.js';
 import { deduplicateJobs, upsertJob, upsertJobsBatch } from '../../providers/jobs/jobStore.js';
 import { reserveDailyCall } from '../../providers/jobs/providerBudgets.js';
@@ -206,8 +207,8 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
     const rankingStarted = Date.now();
     const scored = await rankJobsBatch(profile, eligible.map((entry) => entry.job), { preferences:searchPreferences, ownerId: userId });
     timings.rankingMs = Date.now()-rankingStarted;
-    const matchPriority = (job: { fitScore: number; scoreDetails?: { dutyRankingAdjustment: number } }) =>
-      job.fitScore - (job.scoreDetails?.dutyRankingAdjustment ?? 0);
+    const matchPriority = (job: { fitScore: number; scoreDetails?: { dutyRankingAdjustment: number; unverifiedPoints?: number } }) =>
+      job.fitScore - (job.scoreDetails?.unverifiedPoints ?? job.scoreDetails?.dutyRankingAdjustment ?? 0);
     const compareCandidates = (a: any, b: any) =>
       preferences.sortBy === 'newest'
         ? ((Date.parse(b.postedAt) || 0) - (Date.parse(a.postedAt) || 0)) || (b.fitScore - a.fitScore)
@@ -248,7 +249,8 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
     timings.availabilityMs=Date.now()-availabilityStarted;
     timings.totalMs=Date.now()-startedAt;
     const versions={rankerVersion,profileVersion:PROFILE_VERSION,embeddingModelId: ranked.length ? [...new Set(ranked.map(job => job.embeddingModelId))].sort().join(',') : 'none'};
-    const diagnostics={queries,roleDiscovery,searchRoles:searchPreferences.targetRoles,rejectedReasons,timings,versions,availabilityScope:{checked:Math.min(candidates.length,20),candidates:candidates.length}};
+    const stages = { fetched: all.length, unique: distinct.length, passedInitialFilters: eligible.length, ranked: ranked.length };
+    const diagnostics={stages,queries,roleDiscovery,searchRoles:searchPreferences.targetRoles,rejectedReasons,timings,versions,availabilityScope:{checked:Math.min(candidates.length,20),candidates:candidates.length}};
     const persistenceStarted=Date.now();
     const client = await pool.connect();
     try {
@@ -275,7 +277,7 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
           const rank = c + i + 1;
           const jobId = jobIdMap.get(`${job.source}:${job.externalId}`);
           if (!jobId) continue;
-          const snapshot = { id: jobId, jobId, ...recommendationSnapshot(job) };
+          const snapshot = { id: jobId, jobId, ...recommendationSnapshot(job), description: job.description ? formatJobDescription(job.description) : job.description };
 
           valPlaceholders.push(`($${rIdx},$${rIdx+1},$${rIdx+2},$${rIdx+3},$${rIdx+4},$${rIdx+5},$${rIdx+6},$${rIdx+7},$${rIdx+8},$${rIdx+9},$${rIdx+10})`);
           recParams.push(

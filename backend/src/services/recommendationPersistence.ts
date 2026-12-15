@@ -17,6 +17,6 @@ export function recommendationSnapshot(job: any) {
 
 export function recommendationDiagnostics(run: any) {
   const plan=run?.query_plan_json??{};
-  return { sources:run?.provider_status_json ?? [], rejectedReasons:plan.rejectedReasons ?? {}, preferences:run?.preferences_snapshot_json??{},
+  return { stages:plan.stages??null, sources:run?.provider_status_json ?? [], rejectedReasons:plan.rejectedReasons ?? {}, preferences:run?.preferences_snapshot_json??{},
     queries:plan.queries??[],roleDiscovery:plan.roleDiscovery??null,searchRoles:plan.searchRoles??[],timings:plan.timings??{},versions:plan.versions??{},availabilityScope:plan.availabilityScope??null };
 }

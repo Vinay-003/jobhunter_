@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { parseJd } from '../modules/jd/jdParser.js';
+import { educationEligibility } from '../modules/jobs/educationEligibility.js';
 import { matchJd, profileSkillSet } from '../modules/jd/matcher.js';
 import { scoreJdRubric } from '../modules/analysis/jdRubric.js';
 import { buildResumeProfile, buildParsedResumeSections } from '../modules/parsing/resumeProfile.js';
@@ -131,6 +132,17 @@ it('keeps optional tools and provider tags out of required skill groups', () => 
   expect(jd.requiredSkills).toEqual(['Go', 'Python']);
   expect(jd.preferredSkills).toEqual(['Grafana', 'AWS']);
   expect(jd.requirementGroups?.find(group => group.required)?.anyOf).toEqual(['Go', 'Python']);
+});
+
+it('recovers evidence from flattened provider paragraphs and keeps typical tenure advisory', () => {
+  const text = "Backend Developer. **How you'll make an impact** Quality engineering covers the delivery lifecycle. Roles in this family design test cases and execute regression tests. Responsibilities include both manual and automated testing. **Your contribution and influence** Typically:-8-10 years' experience-Undergraduate degree or equivalent work experience. **About NTT DATA** Our teams work worldwide.";
+  const parsed = parseJd(text);
+  expect(parsed.responsibilityEvidence?.map(item => text.slice(item.start, item.end))).toEqual([
+    'Roles in this family design test cases and execute regression tests.',
+    'Responsibilities include both manual and automated testing.',
+  ]);
+  expect(parsed.experienceEvidence).toMatchObject({ min: 8, max: 10, mandatory: false });
+  expect(educationEligibility(text).status).toBe('unverified');
 });
 
 

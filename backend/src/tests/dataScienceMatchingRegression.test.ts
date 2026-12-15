@@ -80,7 +80,7 @@ describe('Data Science, Analytics & ML Engineer matching regressions', () => {
     expect(eligibleJob(aeJob, 'senior', prefs).status).not.toBe('ineligible');
   });
 
-  test('candidate with M.S. Data Science gets 10/10 education points for jobs requiring Data Science/Math/CS degrees', async () => {
+  test('candidate with M.S. Data Science does not receive fit points for education for jobs requiring Data Science/Math/CS degrees', async () => {
     const jd = `Title: Senior Data Scientist
 Requirements:
 - Bachelor or Master degree in Data Science, Mathematics, Computer Science or related quantitative field.
@@ -101,11 +101,11 @@ Requirements:
       },
     });
 
-    expect(result.breakdown.domainEducation).toBe(10);
-    expect(result.evidence.some(e => /Verified (?:completed )?education meets stated degree/i.test(e))).toBe(true);
+    expect(result.breakdown.domainEducation).toBeUndefined();
+    expect(result.evidence).toContain('Education aligns with the stated criterion');
   });
 
-  test('candidate with past Data Scientist title gets 15/15 role title alignment for target Data Scientist and ML roles', async () => {
+  test('candidate with past Data Scientist title gets 25/25 role title alignment for target Data Scientist and ML roles', async () => {
     const jd = `Title: Data Scientist
 Responsibilities:
 - Build predictive models in Python.`;
@@ -125,7 +125,7 @@ Responsibilities:
       },
     });
 
-    expect(result.breakdown.roleTitle).toBe(15);
+    expect(result.breakdown.roleTitle).toBe(25);
   });
 
   test('responsibility scoring scales with coverage ratio when candidate supports responsibilities', async () => {
@@ -151,7 +151,7 @@ Responsibilities:
       },
     });
 
-    expect(result.breakdown.responsibilitySemantic).toBe(17);
+    expect(result.breakdown.responsibilitySemantic).toBe(10);
     expect(result.scoreDetails?.responsibilityMatches.map(item => item.supported)).toEqual([true, true, false]);
   });
 });
