@@ -8,12 +8,18 @@ Pipeline (validated on employer-disjoint held-out cached jobs, 2026-12-15):
   dash-glued experience/education span splitting. All spans carry original
   character offsets into the submitted text.
 
-Models are frozen upstream checkpoints (no fine-tuning: labelled data at
-hand is a single-annotator 22-job deep set, far too small to fine-tune a
-new DUTY/PREFERRED/ALT label schema responsibly). Models load lazily from
-the local Hugging Face cache (or HF_HOME / JD_EXTRACT_MODEL_DIR); when they
+Models are frozen upstream checkpoints. A fine-tune experiment on the
+22-job deep gold (train work1 deep-10, held-out employer-disjoint work2
+deep-10) was run 2026-12-16: full fine-tune seeds scored 66.9% / 44.6%
+required recall vs 52.2% frozen (soup 59.9%) — too unstable on 20
+sequences to deploy; checkpoints/results kept as artifacts, this service
+still loads only the frozen checkpoints. Models load lazily from the
+local Hugging Face cache (or HF_HOME / JD_EXTRACT_MODEL_DIR); when they
 are unavailable the service returns 503 and the TypeScript caller falls
 back to its heuristic parser. This service is NOT on the ranking hot path.
+
+All emitted offsets are UTF-16 code-unit indices (JS slicing), with text
+bounds trimmed so slice(start, end) == reported text.
 
 Run:  python jd_extract_service.py   (PORT env, default 5055)
 """
@@ -254,10 +260,19 @@ def crf_predict_range(text, base_offset, m, torch):
     if not words:
         return []
     jobs = []
-    for a, b in packs:
+    queue = list(packs)
+    while queue:
+        a, b = queue.pop(0)
         toks = [w[0] for w in words[a:b]]
-        enc = tk(toks, is_split_into_words=True, truncation=True, max_length=m["MAX_LEN"])
-        jobs.append((a, enc["input_ids"], enc.word_ids()))
+        enc = tk(toks, is_split_into_words=True)
+        if len(enc["input_ids"]) <= m["MAX_LEN"] or b - a <= 1:
+            jobs.append((a, enc["input_ids"], enc.word_ids()))
+        else:
+            # Pathological long-token pack would silently truncate to O-tail
+            # under truncation=True; split instead so every word is scored.
+            mid = a + (b - a) // 2
+            queue.insert(0, (mid, b))
+            queue.insert(0, (a, mid))
     out_tags = ["O"] * len(words)
     order = sorted(range(len(jobs)), key=lambda k: len(jobs[k][1]))
     with torch.no_grad():
@@ -296,34 +311,128 @@ def crf_predict_range(text, base_offset, m, torch):
 
 
 # ------------------------------------------------------- deterministic post
-OPTIONAL = re.compile(r"(nice.to.have|good.to.have|is a plus|\(bonus\)|von vorteil|extra credit|would be nice)", re.I)
-PREF_HEAD = re.compile(r"^\s*(preferred|nice.to.have|good.to.have|bonus)\b", re.I)
-STOP_HEAD = re.compile(r"^\s*(essential|must|required|minimum|what we|ideally)", re.I)
+OPTIONAL = re.compile(
+    r"(?:nice.to.have|good.to.have|is\s+an?\s+(?:plus|bonus)|\(bonus\)|von\s+vorteil|extra\s+credit|would\s+be\s+nice|considered\s+a\s+plus|are\s+a\s+plus|preferred\s*[:\-]|bonus\s*[:\-]|desired\s*[:\-])",
+    re.I,
+)
+# After-skill preferred predicates ("X is a plus", "X (preferred)").
+PREF_AFTER = re.compile(
+    r"\b(?:is|are|would\s+be)\s+(?:a\s+|an\s+|very\s+)?(?:plus|bonus|advantage|asset|preferred|desired|desirable|preferable)\b"
+    r"|\(\s*(?:preferred|bonus|plus|desired)\s*\)"
+    r"|\bis\s+not\s+required\b"
+    r"|\bnice\s+to\s+have\b",
+    re.I,
+)
+STOP_HEAD = re.compile(
+    r"^(?:essential|must(?:\s+to)?[\s-]?have|minimum|required|requirements?|qualifications?|what\s+(?:we|you)\b|ideally|skills?\s+(?:required|needed))",
+    re.I,
+)
+# Neutral section headings (incl. prefixed forms STOP_HEAD misses, e.g.
+# "Experience:", "Core Qualifications:") also bound preferred inheritance:
+# skills under them must not inherit an earlier Preferred heading above.
+NEUTRAL_HEAD = re.compile(
+    r"^(?:(?:core|key|primary|main|technical|job|role)\s+)?(?:experience|qualifications?|requirements?|skills?|competencies|education|responsibilities|duties|benefits|compensation|overview|employment|location|about)\b",
+    re.I,
+)
+# Preferred headings (markdown/numbering/bullets stripped before matching).
+PREF_HEAD = re.compile(
+    r"^(?:preferred|nice[-\s]to[-\s]haves?|good[-\s]to[-\s]haves?|bonus|desired|additional\s+(?:skills?|qualifications?|experience|requirements?)|plus(?=\s+(?:skills?|qualifications?|points?)\b|$)|helpful|would\s+be\s+nice|extra\s*credit)\b",
+    re.I,
+)
 BULLET_LINE = re.compile(r"(?m)^\s*(?:[-*•·▪◦●○■□▶►⁃–—✓✔➤➔]\s*|\d+[.)]\s*)(.+)$")
-DUTY_VERB = re.compile(r"(?:you (?:will|can|')|responsible for|design|develop|build|implement|collaborate|maintain|support|lead|provide|engage|mentor|drive|work|help|create|write|test|debug|integrate|deploy|optimize|analy[sz]e|manage|handle|coordinate|review|document|configure)", re.I)
-YEAR_RE = re.compile(r"(\d{1,2})\s*\+?\s*(?:[-–—]\s*\d{1,2}\s*)?\+?\s*(years?|yrs?)", re.I)
+DUTY_VERB = re.compile(
+    r"(?:you\s+(?:will|can|'ll|'d)|in\s+this\s+role|responsible\s+for|design|develop|build|implement|collaborate|maintain|support|lead|provide|engage|mentor|drive|work|help|create|write|test|debug|integrate|deploy|optimize|analy[sz]e|manage|handle|coordinate|review|document|configure)(?=\s|,|$)",
+    re.I,
+)
+YEAR_RE = re.compile(r"(?<![\d.])(\d{1,2}(?:\.\d+)?)(?!\d)\s*(?:\+|[-–—]|to)?\s*(?:\d{1,2}(?:\.\d+)?\s*)?\+?\s*(?:years?|yrs?)\b", re.I)
+ALT_GAP = re.compile(
+    r"\s*,?\s*(?:or|/|and/or)(?:\s+(?:comparable|similar|equivalent|related|superior|higher)(?:\s+[A-Za-z]+){0,3})?\s*,?\s*",
+    re.I,
+)
 
 
 def dash_split(spans):
     out = []
     for sp in spans:
         t = sp["text"]
-        m = re.search(r"(years?'?[^\n]{0,30}?)-\s*(undergraduate|graduate|degree|bachelor|master)\b", t, re.I) if "year" in t.lower() else None
+        low = t.lower()
+        m = (
+            re.search(r"(?:years?'?|yrs?'?)[^\n]{0,30}?[-–—]\s*(undergraduate|graduate|degree|bachelor|master)\b", t, re.I)
+            if ("year" in low or "yr" in low)
+            else None
+        )
         if m and sp["label"] == "EXPERIENCE":
-            cut = m.start(2)
-            out.append({**sp, "text": t[:cut].rstrip(" -"), "end": sp["start"] + cut})
+            cut = m.start(1)
+            first = t[:cut].rstrip(" -–—")
+            out.append({**sp, "text": first, "end": sp["start"] + len(first)})
             out.append({**sp, "label": "EDUCATION", "text": t[cut:], "start": sp["start"] + cut})
         else:
             out.append(sp)
     return out
 
 
+def _clean_heading(raw):
+    s = re.sub(r"^\s*(?:#+\s*|[-*•·▪◦●○■□▶►⁃–—✓✔➤➔]\s*|\d+[.)]\s*)", "", raw)
+    s = re.sub(r"\*\*(.+?)\*\*", r"\1", s).strip()
+    # Strip leading symbols/emoji ("🔮 Must-Have Competencies:") so heading
+    # patterns anchor on the first word.
+    s = re.sub(r"^[^\w]+", "", s, flags=re.U).strip()
+    return s.rstrip(":").strip("*_ ").strip()
+
+
+def _is_bullet_line(ln):
+    return bool(re.match(r"^\s*[-*•·▪◦●○■□▶►⁃–—✓✔➤➔]\s+", ln))
+
+
+def _line_label(line, rel, pattern):
+    """True when a short label before the skill on this line matches.
+
+    Handles inline labels ("- Good To Have Skills: React.js",
+    "Essential: SQL, ...") for the skills on that line only.
+    """
+    seg = line[:rel]
+    if ":" not in seg:
+        return False
+    head = seg.rsplit(":", 1)[0]
+    cleaned = _clean_heading(head)
+    if len(cleaned) > 40:
+        return False
+    return bool(pattern.search(cleaned))
+
+
 def preferred_flags(text, skills):
+    """Bounded preferred detection.
+
+    Order: same-line required label > same-line preferred label >
+    clause-local markers bound to the nearest skill > bounded heading
+    lookback (12 lines, non-bullet headings only, markdown-cleaned).
+    Indefinite section state was tried and measured worse on held-out
+    gold (prose openers like "Plus, our partners..." poisoned whole
+    documents); the bounded lookback keeps the shipped calibration
+    while fixing markdown headings, long lists, and clause leakage.
+    """
     lines = text.split("\n")
     offs, acc = [], 0
     for ln in lines:
         offs.append(acc)
         acc += len(ln) + 1
+    cleaned_lines = [_clean_heading(ln) for ln in lines]
+    line_skills = defaultdict(list)
+    for sp in skills:
+        li = bisect.bisect_right(offs, sp["start"]) - 1
+        if 0 <= li < len(lines):
+            line_skills[li].append((sp["start"] - offs[li], min(sp["end"] - offs[li], len(lines[li]))))
+
+    def nearest_is(mates, ms, me, rel, rel_end):
+        def dist(s, e):
+            if me <= s:
+                return s - me
+            if ms >= e:
+                return ms - e
+            return 0
+        d_self = dist(rel, rel_end)
+        return all(dist(s, e) >= d_self for (s, e) in mates)
+
     flags = []
     for sp in skills:
         li = bisect.bisect_right(offs, sp["start"]) - 1
@@ -332,22 +441,199 @@ def preferred_flags(text, skills):
             continue
         line = lines[li]
         rel = sp["start"] - offs[li]
-        before = line[:rel]
-        pref = bool(OPTIONAL.search(before)) or bool(re.search(r"preferred\s*[:\-]", before, re.I))
+        rel_end = min(sp["end"] - offs[li], len(line))
+        if _line_label(line, rel, STOP_HEAD):
+            flags.append(False)
+            continue
+        cs = max(line.rfind(";", 0, rel), line.rfind(".", 0, rel)) + 1
+        ends = [p for p in (line.find(";", rel_end), line.find(".", rel_end)) if p != -1]
+        ce = min(ends) if ends else len(line)
+        mates = [(s, e) for (s, e) in line_skills.get(li, []) if s >= cs and e <= ce] or [(rel, rel_end)]
+        pref = _line_label(line, rel, PREF_HEAD)
         if not pref:
-            rel_end = (sp["end"] - offs[li]) if sp["end"] - offs[li] <= len(line) else len(line)
-            after = line[rel_end:rel_end + 48]
-            if re.search(r"\bis (?:a|an) (?:plus|bonus)\b|\bnice to have\b", after, re.I):
-                pref = True
-        if not pref:
-            for k in range(li - 1, max(-1, li - 7), -1):
-                if PREF_HEAD.search(lines[k]):
+            for m in OPTIONAL.finditer(line[cs:rel]):
+                if nearest_is(mates, cs + m.start(), cs + m.end(), rel, rel_end):
                     pref = True
                     break
-                if STOP_HEAD.search(lines[k]):
+        if not pref:
+            for m in PREF_AFTER.finditer(line[rel_end:ce]):
+                if nearest_is(mates, rel_end + m.start(), rel_end + m.end(), rel, rel_end):
+                    pref = True
+                    break
+        if not pref:
+            for k in range(li - 1, max(-1, li - 13), -1):
+                if _is_bullet_line(lines[k]):
+                    continue
+                if PREF_HEAD.search(cleaned_lines[k]):
+                    pref = True
+                    break
+                if STOP_HEAD.search(cleaned_lines[k]) or NEUTRAL_HEAD.search(cleaned_lines[k]):
                     break
         flags.append(pref)
     return flags
+
+
+def _alt_gap_kind(gap):
+    """'alt' for or/slash/and-or gaps, 'sep' for comma/and only, else None."""
+    if re.search(r"[.!?](?:\s|$)", gap) or "\n\n" in gap or gap.count("\n") > 1:
+        return None
+    if gap == "/":
+        return None  # unspaced slash: intra-skill (CI/CD), not an alternative
+    if ALT_GAP.fullmatch(gap):
+        return "alt"
+    if re.fullmatch(r"[\s,]*(?:and|,)[\s,]*", gap, re.I):
+        return "sep"
+    return None
+
+
+def _trimmed_bounds(text, start, end):
+    while start < end and text[start].isspace():
+        start += 1
+    while end > start and text[end - 1].isspace():
+        end -= 1
+    return start, end
+
+
+def _requirement_groups(text, skills):
+    """Group skills into anyOf alternatives and required singletons.
+
+    Skills joined by separator-only gaps (comma/and, or/slash, including a
+    single wrapped newline) form a unit; sentence terminators and blank
+    lines break units. A unit containing any or/slash gap ("A, B, or C",
+    "X or Y") becomes one anyOf group; otherwise each skill is its own
+    required singleton. Two mixes never collapse into one anyOf: a
+    separator gap AFTER an alternative cluster starts a new unit
+    ("A, B, or C, and D" -> anyOf[A,B,C] + singleton D), and an anyOf
+    cluster whose skills mix required/preferred flags stays singletons
+    (a preferred-only candidate must not satisfy a required alternative).
+    Skills must carry `required` (bool).
+    Group required = any constituent required.
+    """
+    srt = sorted(skills, key=lambda s: s["start"])
+    groups = []
+
+    def flush_anyof(cluster):
+        s0, e0 = _trimmed_bounds(text, cluster[0]["start"], cluster[-1]["end"])
+        groups.append({
+            "allOf": [], "anyOf": [s["text"] for s in cluster],
+            "required": any(s.get("required", True) for s in cluster), "confidence": 0.85,
+            "evidence": text[s0:e0], "start": s0, "end": e0,
+        })
+
+    def flush_singleton(sp):
+        groups.append({
+            "allOf": [sp["text"]], "anyOf": [],
+            "required": sp["required"] if "required" in sp else not sp.get("preferred", False),
+            "confidence": 0.8, "evidence": sp["text"], "start": sp["start"], "end": sp["end"],
+        })
+
+    units, cur, cur_has_alt = [], [], False
+    for a, b in zip(srt, srt[1:] + [None]):
+        cur.append(a)
+        kind = _alt_gap_kind(text[a["end"]:b["start"]]) if b is not None else None
+        if b is None or kind is None:
+            units.append((cur, cur_has_alt))
+            cur, cur_has_alt = [], False
+        elif kind == "sep" and cur_has_alt and len(cur) > 1:
+            units.append((cur, True))
+            cur, cur_has_alt = [], False
+        elif kind == "alt":
+            cur_has_alt = True
+    for unit, has_alt in units:
+        flags = {bool(s["required"]) if "required" in s else not s.get("preferred", False) for s in unit}
+        if has_alt and len(unit) > 1 and len(flags) == 1:
+            flush_anyof(unit)
+        else:
+            for sp in unit:
+                flush_singleton(sp)
+    return groups
+
+
+def _sentence_segments(chunk, base_offset):
+    """Sentence-split with trimmed absolute offsets. Splits only after
+    [.!?] followed by whitespace+capital/digit/quote, so dotted tokens
+    (Node.js) and decimals stay intact."""
+    segs = []
+
+    def push(raw, abs_start):
+        t = raw.strip()
+        if not t:
+            return
+        lead = len(raw) - len(raw.lstrip())
+        segs.append({"text": t, "start": abs_start + lead, "end": abs_start + lead + len(t)})
+
+    offset = 0
+    for line in chunk.split("\n"):
+        start = 0
+        for m in re.finditer(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])", line):
+            push(line[start:m.start()], base_offset + offset + start)
+            start = m.end()
+        push(line[start:], base_offset + offset + start)
+        offset += len(line) + 1
+    return segs
+
+
+def _extract_duties(text, sections):
+    duties = []
+    for sec in sections:
+        if sec["label"] != "RESPONSIBILITIES":
+            continue
+        chunk = text[sec["start"]:sec["end"]]
+        found = False
+        for mm in BULLET_LINE.finditer(chunk):
+            raw = mm.group(1)
+            t = raw.strip()
+            if len(t) > 15:
+                found = True
+                lead = len(raw) - len(raw.lstrip())
+                s = sec["start"] + mm.start(1) + lead
+                duties.append({"text": t, "start": s, "end": s + len(t), "confidence": 0.9})
+        if not found:
+            for seg in _sentence_segments(chunk, sec["start"]):
+                if len(seg["text"]) > 40 and DUTY_VERB.match(seg["text"]):
+                    duties.append({"text": seg["text"], "start": seg["start"], "end": seg["end"], "confidence": 0.7})
+    return duties
+
+
+def _years_minimum(text, exp_spans):
+    """Low end of the smallest years mention (1..60), or None.
+
+    Ranges accept -, en/em dash, or 'to'; the first number is the minimum
+    (fixes "3 to 5 years" re-anchoring to 5). Decimals are ceiled ("2.5+
+    years" -> 3, never 5 re-anchored from the fractional digit). Digit
+    guards reject "100 years" truncating to 10. Preferred-context spans
+    are NOT excluded:
+    bounded preferred detection proved too fragile for eligibility
+    gating, and the TS merge already prefers heuristic years when found.
+    """
+    best = None
+    for sp in exp_spans:
+        m = YEAR_RE.search(sp["text"])
+        if not m:
+            continue
+        value = float(m.group(1))
+        y = int(value) if value.is_integer() else int(value) + 1
+        if 1 <= y <= 60 and (best is None or y < best):
+            best = y
+    return best
+
+
+def _utf16_index(text):
+    """index[i] = UTF-16 code-unit offset of code-point offset i."""
+    idx = [0] * (len(text) + 1)
+    u = 0
+    for i, ch in enumerate(text):
+        idx[i] = u
+        u += 2 if ord(ch) > 0xFFFF else 1
+    idx[len(text)] = u
+    return idx
+
+
+def _section_at(sections, start):
+    for s in sections:
+        if s["start"] <= start < s["end"]:
+            return s["label"]
+    return "OTHER"
 
 
 def extract(text):
@@ -369,62 +655,22 @@ def extract(text):
     flags = preferred_flags(text, skills)
     for sp, f in zip(skills, flags):
         sp["preferred"] = f
+        sp["required"] = not f
+        # Provenance: which Dataglif section produced this span. Skills from
+        # RESPONSIBILITIES are duty tools; measured on held-out gold they
+        # contribute +4.4pts required recall, so they stay in the pools but
+        # remain identifiable for downstream filtering/audit.
+        sp["section"] = _section_at(sections, sp["start"])
 
-    # Duties: bullets inside RESPONSIBILITIES sections (offsets preserved).
-    duties = []
-    for sec in sections:
-        if sec["label"] != "RESPONSIBILITIES":
-            continue
-        chunk = text[sec["start"]:sec["end"]]
-        found = False
-        for mm in BULLET_LINE.finditer(chunk):
-            t = mm.group(1).strip()
-            if len(t) > 15:
-                found = True
-                duties.append({"text": t, "start": sec["start"] + mm.start(1), "end": sec["start"] + mm.end(1), "confidence": 0.9})
-        if not found:
-            for mm in re.finditer(r"[^.!?\n]+(?:[.!?]+|$)", chunk):
-                t = mm.group(0).strip()
-                if len(t) > 40 and DUTY_VERB.match(t):
-                    duties.append({"text": t, "start": sec["start"] + mm.start(), "end": sec["start"] + mm.end(), "confidence": 0.7})
+    # Duties: bullets inside RESPONSIBILITIES sections (trimmed offsets).
+    duties = _extract_duties(text, sections)
 
-    # Requirement groups: group skill spans by source line; `or`/`/` gaps -> anyOf.
-    def line_key(pos):
-        return text.count("\n", 0, pos)
+    # Requirement groups: or/slash-connected skills (incl. wrapped lines)
+    # become anyOf alternatives; everything else is a required singleton.
+    groups = _requirement_groups(text, skills)
 
-    by_line = defaultdict(list)
-    for sp in skills:
-        by_line[line_key(sp["start"])].append(sp)
-    groups = []
-    for line_no in sorted(by_line):
-        line_skills = sorted(by_line[line_no], key=lambda s: s["start"])
-        # split line's skills into alternatives chunks on or/slash gaps
-        chunks, cur = [], [line_skills[0]]
-        for a, b in zip(line_skills, line_skills[1:]):
-            gap = text[a["end"]:b["start"]]
-            if re.fullmatch(r"\s*(?:or|and|,|/|or\s+comparable|or\s+similar)\s*", gap, re.I) and re.search(r"\bor\b|/", gap, re.I):
-                cur.append(b)
-            else:
-                chunks.append(cur)
-                cur = [b]
-        chunks.append(cur)
-        for chunk in chunks:
-            if len(chunk) > 1 and any("/" in text[chunk[i]["end"]:chunk[i + 1]["start"]] or re.search(r"\bor\b", text[chunk[i]["end"]:chunk[i + 1]["start"]], re.I) for i in range(len(chunk) - 1)):
-                groups.append({"allOf": [], "anyOf": [s["text"] for s in chunk],
-                               "required": not chunk[0].get("preferred", False), "confidence": 0.85,
-                               "evidence": text[chunk[0]["start"]:chunk[-1]["end"]].strip(),
-                               "start": chunk[0]["start"], "end": chunk[-1]["end"]})
-            else:
-                for sp in chunk:
-                    groups.append({"allOf": [sp["text"]], "anyOf": [], "required": not sp.get("preferred", False),
-                                   "confidence": 0.8, "evidence": sp["text"], "start": sp["start"], "end": sp["end"]})
-
-    exp_spans = [s["text"] for s in spans if s["label"] == "EXPERIENCE"]
-    years_min = None
-    for t in exp_spans:
-        mm = YEAR_RE.search(t)
-        if mm:
-            years_min = int(mm.group(1)) if years_min is None else min(years_min, int(mm.group(1)))
+    exp_spans = [s for s in spans if s["label"] == "EXPERIENCE"]
+    years_min = _years_minimum(text, exp_spans)
 
     def uniq(items):
         seen, out = set(), []
@@ -435,15 +681,39 @@ def extract(text):
                 out.append(x.strip())
         return out
 
+    required_skills = uniq([s["text"] for s in skills if not s.get("preferred")])
+    req_keys = {s.lower() for s in required_skills}
+    # A skill stated as both essential and preferred (duplicate mentions)
+    # is required; drop it from the preferred list and from preferred
+    # groups fully subsumed by required skills (no double counting).
+    preferred_skills = [s for s in uniq([s["text"] for s in skills if s.get("preferred")]) if s.lower() not in req_keys]
+    groups = [
+        g for g in groups
+        if g["required"] or not all(s.lower() in req_keys for s in (g["allOf"] + g["anyOf"]))
+    ]
+
+    # Emit UTF-16 code-unit offsets (JS string indexing): Python counts
+    # astral characters (emoji) as 1, JS as 2, so code-point offsets would
+    # slice wrongly in the TS consumer for any span after such a character.
+    uidx = _utf16_index(text)
+
+    def cv(item):
+        out = dict(item)
+        if "start" in out:
+            out["start"] = uidx[out["start"]]
+        if "end" in out:
+            out["end"] = uidx[out["end"]]
+        return out
+
     return {
         "mode": mode,
-        "sections": [{"label": s["label"], "start": s["start"], "end": s["end"]} for s in sections],
-        "spans": spans,
-        "requiredSkills": uniq([s["text"] for s in skills if not s.get("preferred")]),
-        "preferredSkills": uniq([s["text"] for s in skills if s.get("preferred")]),
+        "sections": [cv({"label": s["label"], "start": s["start"], "end": s["end"]}) for s in sections],
+        "spans": [cv(s) for s in spans],
+        "requiredSkills": required_skills,
+        "preferredSkills": preferred_skills,
         "responsibilities": uniq([d["text"] for d in duties]),
-        "responsibilityEvidence": duties,
-        "requirementGroups": groups,
+        "responsibilityEvidence": [cv(d) for d in duties],
+        "requirementGroups": [cv(g) for g in groups],
         "yearsExperience": years_min,
         "modelInfo": {"dataglif": "dataglif/job-posting-section-segmenter-large",
                       "crf": "WwzFwz/jobbert-crf-cv-jd-ner"},

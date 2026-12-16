@@ -30,41 +30,122 @@ export type ModelExtractorOptions = {
   fetchFn?: typeof fetch;
 };
 
+/** Hard cap on sidecar array sizes processed per field: legitimate output
+ *  for a <=50k-char JD is far below this, and an unbounded payload would
+ *  otherwise be scanned item-by-item against the full JD text. */
+const MAX_MODEL_ITEMS = 1000;
+
 function strings(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map(item => item.trim());
+  return value.slice(0, MAX_MODEL_ITEMS).filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map(item => item.trim());
 }
 
-function sanitizedEvidence(value: unknown, textLength: number): ModelExtraction['responsibilityEvidence'] {
+/**
+ * Years counts the JD text literally supports near "years/yrs", as both the
+ * floor and ceiling of any decimal mention ("2.5+ years" supports 2 and 3,
+ * never 5 re-anchored from the fractional digit, and never a count that
+ * appears nowhere in the text).
+ */
+function textualYears(text: string): Set<number> {
+  const accepted = new Set<number>();
+  const re = /(?<![\d.])(\d{1,2}(?:\.\d+)?)(?!\d)\s*(?:\+|[-–—]|to)?\s*(?:\d{1,2}(?:\.\d+)?\s*)?\+?\s*(?:years?|yrs?)\b/gi;
+  for (const match of text.matchAll(re)) {
+    const value = Number(match[1]);
+    if (Number.isFinite(value)) { accepted.add(Math.floor(value)); accepted.add(Math.ceil(value)); }
+  }
+  return accepted;
+}
+
+/**
+ * Extractive validation: the sidecar is a span extractor, so every skill /
+ * duty it reports must literally occur in the submitted JD (case-insensitive),
+ * and every offset span must slice back to its reported text. Bounds-only
+ * checks (the previous behavior) accepted hallucinated skills, groups whose
+ * offsets point at unrelated text, and evidence whose [start,end) does not
+ * contain the claimed text — all of which flow into matcher scoring.
+ * Comparison is trim-tolerant because the Python producer strips duty /
+ * evidence strings while keeping the source offsets of the untrimmed slice.
+ */
+/**
+ * Boundary-aware occurrence: a plain substring check accepts "Java" inside
+ * "JavaScript" or "Rust" inside "trustworthy". An occurrence counts only
+ * when the neighbouring characters are not alphanumeric (string edges ok).
+ */
+function occursInText(sourceLower: string, needleLower: string): boolean {
+  if (!needleLower) return false;
+  let idx = sourceLower.indexOf(needleLower);
+  while (idx >= 0) {
+    const before = idx > 0 ? sourceLower[idx - 1] : '';
+    const afterIdx = idx + needleLower.length;
+    const after = afterIdx < sourceLower.length ? sourceLower[afterIdx] : '';
+    if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) return true;
+    idx = sourceLower.indexOf(needleLower, idx + 1);
+  }
+  return false;
+}
+
+function stringsInText(value: unknown, sourceLower: string): string[] {
+  return strings(value).filter(item => occursInText(sourceLower, item.toLowerCase()));
+}
+
+/** Trim whitespace from span bounds so slice(start, end) === reported text. */
+function trimmedBounds(source: string, start: number, end: number): [number, number] {
+  let s = start;
+  let e = end;
+  while (s < e && /\s/.test(source[s])) s += 1;
+  while (e > s && /\s/.test(source[e - 1])) e -= 1;
+  return [s, e];
+}
+
+function sanitizedEvidence(value: unknown, source: string): ModelExtraction['responsibilityEvidence'] {
   if (!Array.isArray(value)) return [];
   const out: ModelExtraction['responsibilityEvidence'] = [];
-  for (const item of value) {
+  for (const item of value.slice(0, MAX_MODEL_ITEMS)) {
     if (!item || typeof item !== 'object') continue;
     const { text, start, end, confidence } = item as Record<string, unknown>;
     if (typeof text !== 'string' || !text.trim()) continue;
     if (typeof start !== 'number' || typeof end !== 'number') continue;
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > textLength) continue;
-    out.push({ text: text.trim(), start, end, confidence: typeof confidence === 'number' && confidence >= 0 && confidence <= 1 ? confidence : 0.8 });
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > source.length) continue;
+    const [s, e] = trimmedBounds(source, start, end);
+    if (source.slice(s, e) !== text.trim()) continue;
+    out.push({ text: text.trim(), start: s, end: e, confidence: typeof confidence === 'number' && confidence >= 0 && confidence <= 1 ? confidence : 0.8 });
   }
   return out;
 }
 
-function sanitizedGroups(value: unknown, textLength: number): RequirementGroup[] {
+function sanitizedGroups(value: unknown, source: string): RequirementGroup[] {
   if (!Array.isArray(value)) return [];
   const out: RequirementGroup[] = [];
-  for (const item of value) {
+  for (const item of value.slice(0, MAX_MODEL_ITEMS)) {
     if (!item || typeof item !== 'object') continue;
     const g = item as Record<string, unknown>;
     const allOf = strings(g.allOf);
     const anyOf = strings(g.anyOf);
     if (!allOf.length && !anyOf.length) continue;
-    const start = typeof g.start === 'number' && Number.isInteger(g.start) && g.start >= 0 ? g.start : 0;
-    const end = typeof g.end === 'number' && Number.isInteger(g.end) && g.end >= start && g.end <= textLength ? g.end : Math.min(textLength, start);
+    // A group without a real span is not evidence: previously missing/invalid
+    // offsets silently became a fabricated [0, 0) span.
+    if (typeof g.start !== 'number' || typeof g.end !== 'number') continue;
+    if (!Number.isInteger(g.start) || !Number.isInteger(g.end) || g.start < 0 || g.end <= g.start || g.end > source.length) continue;
+    if (typeof g.required !== 'boolean') continue;
+    const [s, e] = trimmedBounds(source, g.start, g.end);
+    const skills = [...allOf, ...anyOf];
+    // Bound the slice BEFORE copying/lowercasing/scanning it, so a
+    // whole-JD span is rejected without paying for the scans.
+    const skillChars = skills.reduce((n, skill) => n + skill.length, 0);
+    if (e - s > skillChars + 32 * skills.length + 64) continue;
+    const slice = source.slice(s, e);
+    const sliceLower = slice.toLowerCase();
+    if (!skills.every(skill => occursInText(sliceLower, skill.toLowerCase()))) continue;
+    // Require explicit evidence equal to the slice, and bound the slice so
+    // a whole-JD span cannot fabricate arbitrary groupings.
+    if (typeof g.evidence !== 'string' || !g.evidence.trim()) continue;
+    const evidence = g.evidence.trim();
+    if (evidence !== slice) continue;
     out.push({
-      allOf, anyOf, required: g.required !== false,
+      allOf, anyOf, required: g.required,
       confidence: typeof g.confidence === 'number' && g.confidence >= 0 && g.confidence <= 1 ? g.confidence : 0.7,
-      evidence: typeof g.evidence === 'string' && g.evidence.trim() ? g.evidence.trim() : [...allOf, ...anyOf].join(', '),
-      start, end,
+      evidence,
+      start: s, end: e,
     });
   }
   return out;
@@ -89,17 +170,30 @@ export async function fetchModelExtraction(
     });
     if (!response.ok) return null;
     const body = await response.json() as Record<string, unknown>;
-    const requiredSkills = strings(body.requiredSkills);
-    const preferredSkills = strings(body.preferredSkills);
-    const responsibilities = strings(body.responsibilities);
-    if (!requiredSkills.length && !preferredSkills.length && !responsibilities.length) return null;
+    const sourceLower = text.toLowerCase();
+    const requiredSkills = stringsInText(body.requiredSkills, sourceLower);
+    // Required wins over preferred for duplicate mentions (essential +
+    // preferred statements of the same skill are common in real JDs).
+    const requiredKeys = new Set(requiredSkills.map(skill => skillKey(skill)));
+    const preferredSkills = stringsInText(body.preferredSkills, sourceLower)
+      .filter(skill => !requiredKeys.has(skillKey(skill)));
+    const responsibilities = stringsInText(body.responsibilities, sourceLower);
+    const responsibilityEvidence = sanitizedEvidence(body.responsibilityEvidence, text);
+    const requirementGroups = sanitizedGroups(body.requirementGroups, text);
+    // Range alone is not evidence: the count must literally occur in the JD
+    // near years/yrs (floor or ceiling of a decimal mention). An invented
+    // count (e.g. 60 for a JD that mentions no tenure) is dropped.
+    const candidateYears = typeof body.yearsExperience === 'number' && Number.isInteger(body.yearsExperience) && body.yearsExperience > 0 && body.yearsExperience <= 60 ? body.yearsExperience : null;
+    const yearsExperience = candidateYears !== null && textualYears(text).has(candidateYears) ? candidateYears : null;
+    if (!requiredSkills.length && !preferredSkills.length && !responsibilities.length
+      && !responsibilityEvidence.length && !requirementGroups.length && yearsExperience === null) return null;
     return {
       requiredSkills,
       preferredSkills,
       responsibilities,
-      responsibilityEvidence: sanitizedEvidence(body.responsibilityEvidence, text.length),
-      requirementGroups: sanitizedGroups(body.requirementGroups, text.length),
-      yearsExperience: typeof body.yearsExperience === 'number' && body.yearsExperience > 0 ? body.yearsExperience : null,
+      responsibilityEvidence,
+      requirementGroups,
+      yearsExperience,
       mode: typeof body.mode === 'string' ? body.mode : undefined,
     };
   } catch {
@@ -125,19 +219,42 @@ export function mergeModelExtraction(base: ParsedJobDescription, model: ModelExt
     const key = skillKey(skill);
     if (key && !requiredKeys.has(key) && !seenPreferred.has(key)) { seenPreferred.add(key); preferredSkills.push(skill); }
   }
-  const responsibilityTexts = [...new Set([...model.responsibilities, ...base.responsibilities].map(s => s.trim()).filter(Boolean))];
+  const responsibilityTexts: string[] = [];
+  const seenResp = new Set<string>();
+  for (const s of [...model.responsibilities, ...base.responsibilities]) {
+    const trimmed = s.trim();
+    const key = trimmed.toLowerCase();
+    if (trimmed && !seenResp.has(key)) { seenResp.add(key); responsibilityTexts.push(trimmed); }
+  }
+  // Model evidence carries exact trimmed spans; prefer it over the
+  // heuristic whole-line spans on text collision.
   const evidenceByText = new Map<string, NonNullable<ParsedJobDescription['responsibilityEvidence']>[number]>();
-  for (const item of [...(base.responsibilityEvidence ?? []), ...model.responsibilityEvidence]) {
+  for (const item of [...model.responsibilityEvidence, ...(base.responsibilityEvidence ?? [])]) {
     const key = item.text.trim().toLowerCase();
     if (key && !evidenceByText.has(key)) evidenceByText.set(key, item);
   }
+  // Normalize granularity: explode heuristic allOf composites into
+  // singletons so model singletons and heuristic composites do not
+  // double-count the same skills in the coverage denominator.
+  const expand = (group: RequirementGroup): RequirementGroup[] => {
+    if (group.allOf.length > 1 && group.anyOf.length === 0) {
+      return group.allOf.map(skill => ({ ...group, allOf: [skill], anyOf: [], evidence: skill }));
+    }
+    return [group];
+  };
   const groupKeys = new Set<string>();
   const requirementGroups: RequirementGroup[] = [];
-  for (const group of [...model.requirementGroups, ...(base.requirementGroups ?? [])]) {
-    const key = `${group.required ? 'r' : 'p'}:${[...group.allOf.map(skillKey), ...group.anyOf.map(skillKey)].sort().join('|')}`;
-    if (groupKeys.has(key)) continue;
-    groupKeys.add(key);
-    requirementGroups.push(group);
+  for (const raw of [...model.requirementGroups, ...(base.requirementGroups ?? [])]) {
+    for (const group of expand(raw)) {
+      const skills = [...group.allOf, ...group.anyOf];
+      // Preferred groups fully subsumed by required skills double-count:
+      // the skill is already required; its preferred shadow adds nothing.
+      if (!group.required && skills.length > 0 && skills.every(skill => requiredKeys.has(skillKey(skill)))) continue;
+      const key = `${group.required ? 'r' : 'p'}:A:${group.allOf.map(skillKey).sort().join(',')}|Y:${group.anyOf.map(skillKey).sort().join(',')}`;
+      if (groupKeys.has(key)) continue;
+      groupKeys.add(key);
+      requirementGroups.push(group);
+    }
   }
   return {
     ...base,

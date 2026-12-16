@@ -5,7 +5,7 @@ import { extractSkills } from '../parsing/skillExtractor.js';
 import { professionalEvidence } from '../matching/evidenceBuilder.js';
 import { responsibilityMatches as compareResponsibilities, responsibilityPoints, type ResponsibilityMatch } from '../matching/responsibilityEvidence.js';
 import { educationEligibility } from './educationEligibility.js';
-import { parseJd } from '../jd/jdParser.js';
+import { parseJd, type ParsedJobDescription } from '../jd/jdParser.js';
 import { matchJd } from '../jd/matcher.js';
 import { validateVectors } from '../../providers/embeddings/validateVectors.js';
 import { MockEmbeddingProvider } from '../../providers/embeddings/MockEmbeddingProvider.js';
@@ -139,7 +139,15 @@ export function detectJobSeniority(title: string, description?: string | null): 
   return detectSeniority(title, description);
 }
 
-type RankOptions = { preferences?: { locations?: string[] | null; targetRoles?: string[] | null; emphasizedSkills?: string[] | null }; ownerId?: string; embeddingProvider?: EmbeddingProvider & { modelId?: string; modelRevision?: string | null } };
+type RankOptions = {
+  preferences?: { locations?: string[] | null; targetRoles?: string[] | null; emphasizedSkills?: string[] | null };
+  ownerId?: string;
+  embeddingProvider?: EmbeddingProvider & { modelId?: string; modelRevision?: string | null };
+  /** Pre-parsed JDs aligned by job index (e.g. cached model extraction).
+   *  Undefined entries fall back to the heuristic parse, so existing
+   *  callers without this option are byte-identical to before. */
+  parsedJdByIndex?: Array<ParsedJobDescription | undefined>;
+};
 
 /** Single-item compatibility path delegates to the same scorer used by runs. */
 export async function rankJob(profile: ResumeProfile, job: NormalizedJob, opts?: RankOptions): Promise<RankResult> {
@@ -202,9 +210,15 @@ export async function rankJobsBatch(
     }),
   ])];
 
-  const perJobTexts = jobs.map((job) => {
+  // Index-aligned overrides are only safe when the caller supplied exactly
+  // one parse per job. A length mismatch means the array was built against
+  // a different (e.g. pre-filter) job list, so ignore the seam entirely
+  // rather than apply one job's parse to another job.
+  const parsedOverrides = opts?.parsedJdByIndex && opts.parsedJdByIndex.length === jobs.length
+    ? opts.parsedJdByIndex : undefined;
+  const perJobTexts = jobs.map((job, idx) => {
     const jobText = `${job.title} ${job.description ?? ''}`;
-    const parsed = parseJd(`Job title: ${job.title}\n${job.description ?? ''}`);
+    const parsed = parsedOverrides?.[idx] ?? parseJd(`Job title: ${job.title}\n${job.description ?? ''}`);
     // Responsibilities stay UNCAPPED for scoring (regression test guards this);
     // embed volume is bounded by the round-robin MAX_JOB_TEXTS cap below.
     const responsibilities = parsed.responsibilities;
