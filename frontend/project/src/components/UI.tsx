@@ -2,8 +2,8 @@ import React, { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, t
 import { Link } from 'react-router-dom';
 import Icon from './Icon';
 
-export function Logo({ compact = false, to = '/', onClick }: { compact?: boolean; to?: string; onClick?: () => void }) {
-  return <Link to={to} onClick={onClick} className={`brand ${compact ? 'brand--compact' : ''}`} aria-label={to === '/' ? 'JobHunter home' : 'JobHunter workspace'}><span className="brand__mark"><Icon name="target" size={18}/></span>{!compact && <span className="brand__word">JobHunter</span>}</Link>;
+export function Logo({ compact = false }: { compact?: boolean }) {
+  return <Link to="/" className={`brand ${compact ? 'brand--compact' : ''}`} aria-label="JobHunter home"><span className="brand__mark"><Icon name="target" size={18}/></span>{!compact && <span className="brand__word">JobHunter</span>}</Link>;
 }
 export function Button({ children, variant = 'primary', icon, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; icon?: string }) {
   return <button className={`button button--${variant} ${className}`} {...props}>{children}{icon && <Icon name={icon} size={16}/>}</button>;

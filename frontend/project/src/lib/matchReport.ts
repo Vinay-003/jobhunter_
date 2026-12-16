@@ -65,7 +65,7 @@ export function buildMatchReport(input: {
   lines.push(`**Evaluated Resume:** ${resumeName}`);
   if (input.runId) lines.push(`**Recommendation Run ID:** \`${input.runId}\``);
   lines.push(`**Date Generated:** ${new Date().toLocaleString()}`);
-  lines.push(`**Evaluated Matches:** Showing ${filteredCount} of ${totalCount} ranked opportunities`);
+  lines.push(`**Evaluated Matches:** Loaded ${filteredCount} of ${totalCount} ranked opportunities`);
   lines.push('');
   lines.push('---');
   lines.push('');
@@ -171,9 +171,7 @@ export function buildMatchReport(input: {
 
     if (breakdownList.length) {
       for (const b of breakdownList) {
-        const component = details.components?.find((item: { key: string; unverified?: boolean }) => item.key === b.key);
-        const unverified = component?.unverified || b.key === 'responsibilitySemantic' && details.responsibilityMatches?.length === 0;
-        lines.push(`- **${b.label}:** ${unverified ? component?.unverified ? 'Unverified (full points by policy)' : 'Unverified' : `${Math.round(b.value)} / ${b.max} pts`}`);
+        lines.push(`- **${b.label}:** ${Math.round(b.value)} / ${b.max} pts`);
       }
     } else {
       lines.push('- *Detailed score component breakdown was not stored for this entry.*');
@@ -219,7 +217,7 @@ export function buildMatchReport(input: {
       lines.push('#### C. Responsibility Coverage & Direct Resume Evidence');
       for (const item of respMatches) {
         const icon = item.supported ? '✅' : '⚠️';
-        lines.push(`- ${icon} **JD Responsibility${item.partial ? ' (partially supported)' : ''}:** "${text(item.responsibility)}"`);
+        lines.push(`- ${icon} **JD Responsibility:** "${text(item.responsibility)}"`);
         if (item.evidence) {
           lines.push(`  - *Candidate Resume Evidence:* "${text(item.evidence)}"${typeof item.similarity === 'number' ? ` (Semantic Similarity: ${item.similarity.toFixed(2)})` : ''}`);
         } else {

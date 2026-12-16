@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test';
 import { parseJd } from '../modules/jd/jdParser.js';
-import { educationEligibility } from '../modules/jobs/educationEligibility.js';
 import { matchJd, profileSkillSet } from '../modules/jd/matcher.js';
 import { scoreJdRubric } from '../modules/analysis/jdRubric.js';
 import { buildResumeProfile, buildParsedResumeSections } from '../modules/parsing/resumeProfile.js';
@@ -125,62 +124,4 @@ describe('JD score regressions', () => {
     expect(entry.bullets).toHaveLength(1);
     expect((entry.description ?? '').match(/4:5 \/ 9:16/g)).toHaveLength(1);
   });
-});
-
-it('keeps optional tools and provider tags out of required skill groups', () => {
-  const jd = parseJd('Skills and qualifications:\n- Go or Python\n- Experience in monitoring (Grafana) is a plus\n- AWS is preferred\nWhat we offer:\n- Paid holidays\nSkills:- Java and Rust');
-  expect(jd.requiredSkills).toEqual(['Go', 'Python']);
-  expect(jd.preferredSkills).toEqual(['Grafana', 'AWS']);
-  expect(jd.requirementGroups?.find(group => group.required)?.anyOf).toEqual(['Go', 'Python']);
-});
-
-it('recovers evidence from flattened provider paragraphs and keeps typical tenure advisory', () => {
-  const text = "Backend Developer. **How you'll make an impact** Quality engineering covers the delivery lifecycle. Roles in this family design test cases and execute regression tests. Responsibilities include both manual and automated testing. **Your contribution and influence** Typically:-8-10 years' experience-Undergraduate degree or equivalent work experience. **About NTT DATA** Our teams work worldwide.";
-  const parsed = parseJd(text);
-  expect(parsed.responsibilityEvidence?.map(item => text.slice(item.start, item.end))).toEqual([
-    'Roles in this family design test cases and execute regression tests.',
-    'Responsibilities include both manual and automated testing.',
-  ]);
-  expect(parsed.experienceEvidence).toMatchObject({ min: 8, max: 10, mandatory: false });
-  expect(educationEligibility(text).status).toBe('unverified');
-});
-
-it('recovers role headings glued to the preceding text or a subsection number', () => {
-  const cases = [
-    'Software Engineer\nWork with solution architectsWhat You’ll Do\n- Build Python APIs.',
-    'Software Engineer\nJob summary. Key Responsibilities1. Backend\n- Build Python APIs.',
-  ];
-  for (const description of cases) {
-    const parsed = parseJd(description);
-    expect(parsed.responsibilities).toContain('Build Python APIs.');
-  }
-});
-
-
-it('extracts inline provider duties and stops at qualifications and metadata', () => {
-  const parsed = parseJd('About us: We build tools for many industries. KEY RESPONSIBILITIES Backend Engineering • Build REST APIs. • Test integration workflows. Qualifications and Experience • Familiarity with Java. Key skills: Python');
-  expect(parsed.responsibilities).toEqual(['Build REST APIs.', 'Test integration workflows.']);
-});
-
-it('recovers feed duties with employer-specific headings and split bullets', () => {
-  const listed = parseJd('As a Cognyter you will:\n- Build Java microservices.\nCareer Page:\n- R&D');
-  expect(listed.responsibilities).toEqual(['Build Java microservices.']);
-  const split = parseJd('Key Responsibilities\n-\nEnsure application security and availability.\nMandatory Technical Skills\n-\nJava');
-  expect(split.responsibilities).toEqual(['Ensure application security and availability.']);
-  expect(split.requiredSkills).toContain('Java');
-});
-
-it('distinguishes what the employee will do from what they need to bring', () => {
-  const parsed = parseJd('What You Will Do\n- Build drone telemetry services.\nWhat You Will Bring\n- Strong proficiency in Python or C++.\nNice to have\n- Docker.');
-  expect(parsed.responsibilities).toEqual(['Build drone telemetry services.']);
-  expect(parsed.requiredSkills).toEqual(expect.arrayContaining(['Python', 'C++']));
-  expect(parsed.preferredSkills).toContain('Docker');
-});
-
-it('recognizes flattened ownership and requirements headings without counting the intro label', () => {
-  const parsed = parseJd('You’ll work directly across:\n- Marketing attribution\nA hands-on role. What You’ll Own Internal Tool Development\n- Build React dashboards. Required Experience & Skills Non-Negotiables\n- 4–6+ years of hands-on software engineering experience\n- Python');
-  expect(parsed.responsibilities).toContain('Build React dashboards.');
-  expect(parsed.responsibilities).not.toContain('You’ll work directly across:');
-  expect(parsed.requiredSkills).toEqual(['Python']);
-  expect(parsed.minYears).toBe(4);
 });

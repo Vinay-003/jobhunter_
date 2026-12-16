@@ -17,7 +17,7 @@ export const DEFAULT_ALLOWED_HOSTS = [
   'adzuna.at', 'adzuna.ch', 'adzuna.com.br', 'adzuna.co.nz',
   'arbeitnow.com', 'greenhouse.io', 'lever.co', 'ashbyhq.com', 'myworkdayjobs.com', 'workday.com'
 ];
-const cache=new Map<string,{at:number;value:JobAvailability;description?:string}>(); const MAX_CACHE=256;
+const cache=new Map<string,{at:number;value:JobAvailability}>(); const MAX_CACHE=256;
 export const CLOSURE_PATTERN = /(?:not\s+(?:currently\s+)?accepting\s+(?:any\s+)?applications|not\s+accepting\s+applications|no\s+longer\s+accepting(?:\s+(?:any\s+)?applications)?|applications\s+(?:are\s+)?closed|applications?\s+no\s+longer\s+accepted|position\s+(?:has\s+been\s+)?filled|role\s+(?:has\s+been\s+)?filled|this\s+job\s+has\s+expired|job\s+has\s+expired|posting\s+has\s+expired|this\s+job\s+is\s+no\s+longer\s+available|this\s+position\s+is\s+no\s+longer\s+available|this\s+posting\s+is\s+closed|this\s+listing\s+is\s+no\s+longer\s+available|listing\s+is\s+no\s+longer\s+available|not\s+open\s+for\s+applications|no\s+longer\s+open\s+for\s+applications|submissions?\s+(?:are\s+)?closed|position\s+closed|job\s+is\s+closed|role\s+is\s+closed|no\s+longer\s+taking\s+applications|closed\s+for\s+applications|this\s+opening\s+is\s+closed|job\s+listing\s+is\s+closed)/i;
 const challenge=/captcha|cloudflare|access denied|verify you are human|bot detection|challenge/i;
 const norm=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
@@ -42,7 +42,7 @@ export function parseAvailability(body:string,job:NormalizedJob,source:string,no
  if(CLOSURE_PATTERN.test(job.description ?? '') || CLOSURE_PATTERN.test(job.title))return result('closed','Posting text indicates closed',source,now);
  if(/(?:verify you are human|access denied|cf-chl-|challenge-platform|just a moment)/i.test(body))return result('unknown','Bot challenge or access denied',source,now);
  const candidates:any[]=[]; for(const m of body.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)){try{const x=JSON.parse(m[1]); const add=(v:any)=>{if(v?.['@type']==='JobPosting'||(Array.isArray(v?.['@type'])&&v['@type'].includes('JobPosting')))candidates.push(v); else if(v?.['@graph'])v['@graph'].forEach(add);}; Array.isArray(x)?x.forEach(add):add(x);}catch{}}
- const title=norm(job.title); const match=(v:any)=>{const t=norm(String(v.title??v.name??'')); const words=title.split(' ').filter(x=>x.length>2); return t===title||(words.length>=3&&words.filter(x=>t.includes(x)).length/words.length>=.67);}; const matched=candidates.find(v => match(v) && Boolean(job.company) && norm(String(v.hiringOrganization?.name ?? '')) === norm(job.company)); if(candidates.length&&!matched)return result('unknown','Job page identity does not match',source,now);
+ const title=norm(job.title); const match=(v:any)=>{const t=norm(String(v.title??v.name??'')); const words=title.split(' ').filter(x=>x.length>2); return t===title||(words.length>=3&&words.filter(x=>t.includes(x)).length/words.length>=.67);}; const matched=candidates.find(match); if(candidates.length&&!matched)return result('unknown','Job page identity does not match',source,now);
  if(matched?.description){
    const clean = stripHtml(matched.description);
    if (clean && clean.length > (job.description?.length ?? 0)) {
@@ -88,13 +88,13 @@ export async function checkJobsAvailability(jobs:NormalizedJob[],o:AvailabilityO
     const url=j.url&&uok(j.url,allow);
     if(!url){j.availability=result('unknown','URL is not an allowed public HTTPS URL',j.source,now);continue;}
     const key=url.toString()+'|'+norm(j.title)+'|'+norm(j.company),hit=cache.get(key);
-    if(hit&&Date.now()-hit.at<(o.ttlMs??300000)){j.availability=hit.value; if (hit.description && hit.description.length > (j.description?.length ?? 0)) { j.description=hit.description; j.descriptionQuality='full'; } continue;}
+    if(hit&&Date.now()-hit.at<(o.ttlMs??300000)){j.availability=hit.value;continue;}
     const ac=new AbortController();let timer:ReturnType<typeof setTimeout>;
     const timeout=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{ac.abort();reject(Error('timeout'));},Math.min(o.deadlineMs??4000,deadline-Date.now()));});
     try {
       const r=await Promise.race([transport(url.toString(),{signal:ac.signal,redirect:'manual'}),timeout]);
       const v=r.status!==200?result('unknown',`HTTP ${r.status}`,j.source,now):parseAvailability(r.body,j,j.source,now,r.finalUrl);
-      cache.set(key,{at:Date.now(),value:v,description:j.descriptionQuality === 'full' ? j.description ?? undefined : undefined});if(cache.size>MAX_CACHE)cache.delete(cache.keys().next().value!);j.availability=v;
+      cache.set(key,{at:Date.now(),value:v});if(cache.size>MAX_CACHE)cache.delete(cache.keys().next().value!);j.availability=v;
     } catch {j.availability=result('unknown','Fetch failed or timed out',j.source,now);} finally {clearTimeout(timer!);ac.abort();}
   }};
   await Promise.all(Array.from({length:Math.max(1,Math.min(8,o.concurrency??4))},worker));return jobs;
@@ -140,7 +140,7 @@ export async function verifySemanticAvailability(
   jobs: NormalizedJob[],
   provider?: EmbeddingProvider
 ): Promise<NormalizedJob[]> {
-  const activeJobs = jobs.filter(j => !j.availability || j.availability.status === 'unknown');
+  const activeJobs = jobs.filter(j => j.availability?.status !== 'closed');
   if (!activeJobs.length) return jobs;
 
   const jobSnippets = new Map<NormalizedJob, string[]>();
@@ -208,8 +208,8 @@ export async function verifySemanticAvailability(
 
         if (maxClose >= 0.62 && maxClose > maxActive) {
           job.availability = {
-            status: 'unknown',
-            reason: `Possible closure, needs verification (${maxClose.toFixed(2)}): "${snippet.slice(0, 100)}"`,
+            status: 'closed',
+            reason: `Semantic closure match (${maxClose.toFixed(2)}): "${snippet.slice(0, 100)}"`,
             source: 'semantic-closure',
             checkedAt: now
           };

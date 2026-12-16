@@ -1,9 +1,8 @@
 import type { NormalizedJob } from '../../providers/jobs/JobProvider.js';
 import type { ResumeProfile } from '../parsing/resumeProfile.js';
-import { educationEligibility } from './educationEligibility.js';
 import { parseJd } from '../jd/jdParser.js';
 import { detectJobSeniority, roleFamily } from './ranking.js';
-import { inferCountry, normalizePlace, countryAliases, isIndiaOnlyLocationSearch, canApplyFromIndia } from './geography.js';
+import { inferCountry, normalizePlace, countryAliases } from './geography.js';
 import { normalizeSeniority } from './seniority.js';
 import { roleArea } from './roleDiscovery.js';
 import { CLOSURE_PATTERN } from './availability.js';
@@ -30,7 +29,7 @@ const countryOf = (value: string) => inferCountry(value) ?? Object.entries(count
 export function countryCodeForLocation(location: string | null | undefined): string | null {
   if (!location) return null;
   const country = inferCountry(location);
-  return country ? ({ india:'IN', 'united states':'US', canada:'CA', germany:'DE', 'united kingdom':'GB', australia:'AU', france:'FR' } as Record<string,string>)[country] ?? null : null;
+  return country ? ({ india:'IN', 'united states':'US', canada:'CA', germany:'DE', 'united kingdom':'GB', australia:'AU' } as Record<string,string>)[country] ?? null : null;
 }
 const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -56,17 +55,11 @@ export function eligibleJob(job: NormalizedJob, candidateLevel: string | null | 
     const wanted = prefs.targetRoles.map(roleArea);
     const actual = roleArea(job.title);
     if (actual !== 'generic' && !wanted.includes('generic') && !wanted.includes(actual) && !(wanted.includes('fullstack') && ['backend','frontend'].includes(actual))) {
-      const adjacent = actual === 'fullstack' && wanted.some(area => area === 'backend' || area === 'frontend');
-      (adjacent ? unknown : blockers).push('Outside requested role specialization');
+      blockers.push('Outside requested role specialization');
     }
   }
   const level = detectJobSeniority(job.title, job.description);
-  if (['intern', 'entry'].includes(normalizeSeniority(candidateLevel) ?? '') && (level === 'senior' || level === 'principal')) {
-    const titledLevel = detectJobSeniority(job.title);
-    (titledLevel === 'senior' || titledLevel === 'principal' ? blockers : unknown).push(
-      titledLevel === 'senior' || titledLevel === 'principal' ? 'Explicit senior role' : 'Description suggests senior scope',
-    );
-  }
+  if (['intern', 'entry'].includes(normalizeSeniority(candidateLevel) ?? '') && (level === 'senior' || level === 'principal')) blockers.push('Explicit senior role');
   const isExperienced = ['senior', 'principal', 'mid'].includes(normalizeSeniority(candidateLevel) ?? '') ||
     (typeof candidate?.totalExperienceYears === 'number' && candidate.totalExperienceYears >= 2) ||
     (typeof candidate?.employmentYears === 'number' && candidate.employmentYears >= 2) ||
@@ -80,10 +73,10 @@ export function eligibleJob(job: NormalizedJob, candidateLevel: string | null | 
   if (prefs.workModes.length && mode && !prefs.workModes.map(s => s.toLowerCase().replace('on-site','onsite')).includes(mode)) blockers.push('Work mode differs');
   if (prefs.workModes.length && !mode) unknown.push('Work mode unavailable');
 
-  const experience = parseJd(description).experienceEvidence;
-  const years = experience?.min ?? null;
+  const explicitRequirement = /\b(?:required|requires?|minimum|must have|at least|years?\s+of|professional experience|exp\.?\s*[:=-]?|experience\s*[:=-]?)\b/i.test(description);
+  const years = explicitRequirement ? parseJd(`Job title: ${job.title}\n${description}`).minYears : null;
   if (years !== null && years !== undefined) {
-    const fullTime = experience?.professionalOnly === true;
+    const fullTime = /\b(?:full[- ]?time|professional|industry)\b/i.test(description);
     const observed = candidate?.professionalYears ?? (fullTime ? candidate?.employmentYears : candidate?.totalExperienceYears) ?? (
       typeof candidate?.employmentYears === 'number'
         ? candidate.employmentYears
@@ -93,24 +86,41 @@ export function eligibleJob(job: NormalizedJob, candidateLevel: string | null | 
     if (typeof observed !== 'number' || !Number.isFinite(observed)) unknown.push(`Professional tenure for ${years}+ years requirement unavailable`);
     else if (observed < years) {
       const gap = years - observed;
-      if (experience?.mandatory && gap > 1.25 && (observed < 2 || observed < years * 0.75)) {
+      if (gap > 1.25 && (observed < 2 || observed < years * 0.75)) {
         blockers.push(`Requires ${years}+ professional years; observed ${observed}`);
       } else {
-        unknown.push(`${experience?.mandatory ? 'Requires' : 'Lists'} ${years}+ years of experience; observed ${observed}`);
+        unknown.push(`Requires ${years}+ professional years; observed ${observed}`);
       }
     }
   }
   if (job.descriptionQuality === 'snippet' && years === null && !/\b(?:degree|bachelor|master|security clearance)\b/i.test(description)) unknown.push('Qualification details unavailable in snippet');
-  const education = educationEligibility(description, candidate?.education);
-  if (education.status === 'mismatch' && job.descriptionQuality === 'full') blockers.push(education.reason);
-  else if (education.status === 'mismatch' || education.status === 'unverified') unknown.push(education.reason);
+  if (/\b(?:completed|earned|obtained|graduated|hold(?:s|ing)?)\b.{0,45}\b(?:bachelor(?:'s)?|master(?:'s)?|degree|phd)\b|\b(?:bachelor(?:'s)?|master(?:'s)?|degree|phd)\b.{0,45}\b(?:completed|required|earned|obtained)\b/i.test(description)) {
+    const education = candidate?.education ?? [];
+    const requestedLevel = /\b(?:phd|doctorate)\b/i.test(description) ? 'doctorate' : /\b(?:master(?:'s)?|msc|m\.?s\.?|ms|mtech)\b/i.test(description) ? 'master' : /\b(?:bachelor(?:'s)?|btech|bsc|b\.?s\.?|bs)\b/i.test(description) ? 'bachelor' : null;
+    const requestedField = description.match(/\b(?:in|of)\s+([a-z\s]+(?:science|technology|engineering|mathematics|analytics|statistics))\b/i)?.[1]?.toLowerCase()?.trim();
+    const completed = education.some(entry => {
+      const degree = (entry.degree ?? '').toLowerCase();
+      const level = /\b(?:phd|doctor|d\.?phil)\b/i.test(degree)
+        ? 'doctorate'
+        : /\b(?:master|m\.?tech|m\.?sc|m\.?s\.?|ms|mba|mca)\b/i.test(degree)
+        ? 'master'
+        : /\b(?:bachelor|b\.?tech|b\.?sc|b\.?s\.?|bs|b\.?e\.?|bca)\b/i.test(degree)
+        ? 'bachelor'
+        : null;
+      const field = (entry.field ?? '').toLowerCase();
+      const levelMatches = !requestedLevel || level === requestedLevel || (requestedLevel === 'bachelor' && (level === 'master' || level === 'doctorate'));
+      const fieldMatches = !requestedField ||
+        field.includes(requestedField) ||
+        requestedField.includes(field) ||
+        (/\b(?:computer|software|data|analytics|math|statistics|engineering|tech|stem)\b/i.test(field) &&
+         /\b(?:computer|software|data|analytics|math|statistics|engineering|tech|stem|related)\b/i.test(requestedField));
+      return (entry.completed === true || (entry as any).status === 'completed') && levelMatches && fieldMatches;
+    });
+    if (!completed) unknown.push('Completed degree, level or requested field unverified');
+  }
 
   const location = job.location ?? '';
-  if (isIndiaOnlyLocationSearch(prefs.locations)) {
-    if (!canApplyFromIndia(location, job.workMode, description)) {
-      blockers.push('India location or remote eligibility unverified');
-    }
-  } else if (prefs.locations.length) {
+  if (prefs.locations.length) {
     const advertised = `${location} ${description}`;
     const requested = prefs.locations.map(value => countryOf(value) ?? normalize(value));
     if (requested.includes('india') && /\b(?:latin america|latam|us[ -]only|usa[ -]only|us citizens? only)\b/i.test(`${job.title} ${location} ${description}`)) blockers.push('Outside advertised applicant region');

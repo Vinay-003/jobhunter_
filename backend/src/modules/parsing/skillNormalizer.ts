@@ -57,7 +57,7 @@ export const CANONICAL_SKILL_ALIASES: Record<string, string> = {
   'ci/cd': 'CI/CD', '.net': '.NET', 'asp.net': 'ASP.NET', '.net core': '.NET Core', 'entity framework': 'Entity Framework',
   'spring boot': 'Spring Boot', spring: 'Spring Boot', 'spring mvc': 'Spring Boot', hibernate: 'Hibernate',
   terraform: 'Terraform', kafka: 'Kafka', 'apache kafka': 'Kafka',
-  rabbitmq: 'RabbitMQ', celery: 'Celery', grpc: 'gRPC', microservices: 'Microservices', mulesoft: 'MuleSoft', uipath: 'UiPath', lightgbm: 'LightGBM', xgboost: 'XGBoost', 'computer vision': 'Computer Vision', 'deep learning': 'Deep Learning', elasticsearch: 'Elasticsearch',
+  rabbitmq: 'RabbitMQ', celery: 'Celery', grpc: 'gRPC', microservices: 'Microservices', elasticsearch: 'Elasticsearch',
   prometheus: 'Prometheus', grafana: 'Grafana', ansible: 'Ansible',
   'github actions': 'GitHub Actions', 'gitlab ci': 'GitLab CI',
   'pytorch': 'PyTorch', tensorflow: 'TensorFlow',

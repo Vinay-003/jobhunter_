@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import type { PoolClient } from 'pg';
 import pool from '../config/database.js';
 import { sendEmail } from './sendEmail.js';
 import { renderOtpEmailHtml } from './otpEmailTemplate.js';
@@ -62,8 +61,7 @@ export async function issueOtp(
 export async function consumeOtp(
   emailInput: string,
   codeInput: unknown,
-  purpose?: 'verification' | 'login' | 'reset_password',
-  onVerified?: (client: PoolClient) => Promise<void>
+  purpose?: 'verification' | 'login' | 'reset_password'
 ): Promise<boolean> {
   const email = emailInput.trim().toLowerCase();
   const code = typeof codeInput === 'string' ? codeInput.trim() : '';
@@ -77,8 +75,8 @@ export async function consumeOtp(
     await client.query('BEGIN');
 
     const query = purpose
-      ? `SELECT id, value, expiry, attempts FROM otps WHERE email = $1 AND purpose = $2 AND expiry > now() ORDER BY last_sent DESC LIMIT 1 FOR UPDATE`
-      : `SELECT id, value, expiry, attempts FROM otps WHERE email = $1 AND expiry > now() ORDER BY last_sent DESC LIMIT 1 FOR UPDATE`;
+      ? `SELECT id, value, expiry, attempts FROM otps WHERE email = $1 AND purpose = $2 AND expiry > now() ORDER BY last_sent DESC LIMIT 1`
+      : `SELECT id, value, expiry, attempts FROM otps WHERE email = $1 AND expiry > now() ORDER BY last_sent DESC LIMIT 1`;
     const params = purpose ? [email, purpose] : [email];
 
     const { rows } = await client.query<{ id: string; value: string; expiry: string; attempts: number }>(query, params);
@@ -106,8 +104,7 @@ export async function consumeOtp(
       return false;
     }
 
-    await onVerified?.(client);
-    // Delete the consumed OTP
+    // Delete or expire the consumed OTP
     await client.query(`DELETE FROM otps WHERE id = $1`, [record.id]);
     await client.query('COMMIT');
     return true;

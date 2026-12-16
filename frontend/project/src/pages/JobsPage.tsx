@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useEffect, type MouseEvent, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import api, { getApiErrorMessage } from '../lib/api';
 import { displayValue, safeText } from '../lib/display';
@@ -29,9 +29,6 @@ import {
 
 type BreakdownItem = { label: string; value: number };
 type ScoreDetails = {
-  dutyRankingAdjustment?: number;
-  unverifiedPoints?: number;
-  evidenceScore?: number;
   relevanceScore?: number;
   seniorityPenalty?: number;
   candidateSeniority?: string | null;
@@ -40,8 +37,8 @@ type ScoreDetails = {
   scoreCap?: number | null;
   scoreCapReasons?: string[];
   skillEvidence?: Array<{ skill: string; source: 'demonstrated' | 'declared' | 'unverified' }>;
-  responsibilityMatches?: Array<{ responsibility: string; evidence: string | null; similarity?: number; rawCosine?: number; supported?: boolean; partial?: boolean }>;
-  components?: Array<{ key?: string; label?: string; points?: number; maxPoints?: number; reason?: string; unverified?: boolean }>;
+  responsibilityMatches?: Array<{ responsibility: string; evidence: string | null; similarity?: number; rawCosine?: number; supported?: boolean }>;
+  components?: Array<{ key?: string; label?: string; points?: number; maxPoints?: number; reason?: string }>;
 };
 
 type Job = {
@@ -169,7 +166,7 @@ function mapRecommendation(raw: RawRecommendation): Job {
   };
 }
 
-function JobCard({ job, active, onSelect }: { job: Job; active: boolean; onSelect: (event: MouseEvent<HTMLButtonElement>) => void }) {
+function JobCard({ job, active, onSelect }: { job: Job; active: boolean; onSelect: () => void }) {
   const score = scoreOf(job);
   return (
     <button
@@ -188,9 +185,6 @@ function JobCard({ job, active, onSelect }: { job: Job; active: boolean; onSelec
              <div className="fit-badge shrink-0 text-center" aria-label={`${score} percent role fit`}>
                <p>{score}%</p>
                <small>fit</small>
-               {Boolean(job.scoreDetails?.unverifiedPoints) && job.scoreDetails?.evidenceScore != null && (
-                 <small className="block text-slate-500">{job.scoreDetails.evidenceScore} supported</small>
-               )}
             </div>
           </div>
 
@@ -219,18 +213,24 @@ function JobCard({ job, active, onSelect }: { job: Job; active: boolean; onSelec
 
 function JobDetail({
   job,
-  runId,
   selectedResume,
   onRecheck,
   onReportClosed,
   checking,
+  onScoreUpdate,
 }: {
   job: Job;
-  runId?: string;
   selectedResume?: string;
   onRecheck?: () => void;
   onReportClosed?: () => void;
   checking?: boolean;
+  onScoreUpdate?: (
+    jobId: string,
+    updatedAtsScore: number,
+    updatedSemanticScore: number,
+    updatedBreakdown?: Record<string, number> | BreakdownItem[] | null,
+    updatedScoreDetails?: ScoreDetails | null
+  ) => void;
 }) {
   const [showFullDesc, setShowFullDesc] = useState(false);
   const [isTailoring, setIsTailoring] = useState(false);
@@ -241,16 +241,16 @@ function JobDetail({
   const description = safeText(job.snippet ?? job.description);
   const reasons = job.recommendationReasons ?? [];
   const breakdown = job.breakdown ?? [];
-  const jobId = String(job.id ?? job.jobId ?? '');
 
   useEffect(() => {
-    if (!selectedResume || !jobId) {
+    const jId = String(job.id ?? (job as any).jobId ?? '');
+    if (!selectedResume || !jId) {
       setInlineSuggestions([]);
       return;
     }
     let active = true;
     setLoadingSuggestions(true);
-    fetchJobSuggestions(selectedResume, jobId, runId)
+    fetchJobSuggestions(selectedResume, jId)
       .then((res) => {
         if (active && res?.suggestions) {
           setInlineSuggestions(res.suggestions);
@@ -266,7 +266,7 @@ function JobDetail({
     return () => {
       active = false;
     };
-  }, [selectedResume, jobId, runId]);
+  }, [selectedResume, job.id, (job as any).jobId]);
 
   return (
     <div className="job-detail space-y-5">
@@ -289,9 +289,6 @@ function JobDetail({
          <div className="job-detail__score self-start text-center" aria-label={`${score} percent role fit`}>
            <p className="text-3xl font-semibold tracking-[-0.05em]">{score}%</p>
            <p className="mt-1 text-xs">role fit</p>
-           {Boolean(job.scoreDetails?.unverifiedPoints) && job.scoreDetails?.evidenceScore != null && (
-             <p className="mt-1 text-xs">{job.scoreDetails.evidenceScore}/100 based on available evidence</p>
-           )}
         </div>
       </div>
 
@@ -303,27 +300,18 @@ function JobDetail({
               // Backend sends raw points per category (skill 30 / semantic 25 /
               // role 15 / seniority 15 / domain 10 / location 5). Never treat
               // small point values as 0-1 fractions (roleTitle=1 showed as 100).
-              const component = job.scoreDetails?.components?.find(entry => entry.key === item.label);
-              const legacyUnverified = item.label === 'responsibilitySemantic' && !component?.unverified &&
-                job.scoreDetails?.responsibilityMatches?.length === 0;
-              const max = component?.maxPoints ?? BREAKDOWN_MAX[item.label] ?? 100;
-              const shown = component?.points ?? item.value;
+              const max = BREAKDOWN_MAX[item.label] ?? 100;
+              const shown = Math.round(item.value);
               const pct = max > 0 ? Math.max(4, Math.min(100, (shown / max) * 100)) : 4;
               return (
                  <div key={`${item.label}-${index}`} className="jobs-breakdown__row">
-                  <div className="flex items-center justify-between gap-3"><span className="truncate text-[10px] capitalize text-slate-500">{component?.label ?? item.label.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}</span><span className="text-[11px] font-semibold text-slate-300">{legacyUnverified ? 'Unverified' : <>{component?.unverified && 'Unverified · '}{shown}<span className="text-slate-600">/{max}</span></>}</span></div>
-                   {component?.reason && <p className="mt-1 text-xs">{component.reason}</p>}
-                  {!legacyUnverified && !component?.unverified && <div className="mt-2 h-1 overflow-hidden rounded-full jobs-meter"><div className="h-full rounded-full" style={{ width: `${pct}%` }} /></div>}
+                  <div className="flex items-center justify-between gap-3"><span className="truncate text-[10px] capitalize text-slate-500">{item.label.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}</span><span className="text-[11px] font-semibold text-slate-300">{shown}<span className="text-slate-600">/{max}</span></span></div>
+                   <div className="mt-2 h-1 overflow-hidden rounded-full jobs-meter"><div className="h-full rounded-full" style={{ width: `${pct}%` }} /></div>
                 </div>
               );
             })}
           </div>
         </div>
-      )}
-
-      {Boolean(job.scoreDetails?.unverifiedPoints) && <p className="mt-2 text-xs">{job.scoreDetails?.unverifiedPoints} points were awarded for unverified criteria before score caps. Best match sorts by the score supported by available evidence.</p>}
-      {Boolean(job.scoreDetails?.dutyRankingAdjustment) && (
-        <p className="mt-2 text-xs">Best match ranks this job {job.scoreDetails?.dutyRankingAdjustment} points lower because {job.scoreDetails?.responsibilityMatches?.length ? 'the listed duties have no direct résumé evidence' : 'the listing has no verifiable duties'}. The fit score shown above still reflects the breakdown.</p>
       )}
 
       {job.scoreDetails && (Boolean(job.scoreDetails.seniorityPenalty) || job.scoreDetails.scoreCap !== null && job.scoreDetails.scoreCap !== undefined || job.scoreDetails.scoreCapReasons?.length || job.scoreDetails.semanticStatus === 'keyword-only') && (
@@ -372,7 +360,7 @@ function JobDetail({
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
                   : 'bg-amber-50 text-amber-700 border-amber-300'
               }`}>
-                {job.scoreDetails.responsibilityMatches.filter(r => r.supported).length} of {job.scoreDetails.responsibilityMatches.length} supported{job.scoreDetails.responsibilityMatches.some(r => r.partial) && ` · ${job.scoreDetails.responsibilityMatches.filter(r => r.partial).length} partial`}
+                {job.scoreDetails.responsibilityMatches.filter(r => r.supported).length} of {job.scoreDetails.responsibilityMatches.length} supported
               </span>
             </span>
             <ChevronDown size={14} className="text-slate-500 transition-transform duration-200 group-open:rotate-180" />
@@ -384,7 +372,7 @@ function JobDetail({
                 <div className="min-w-0 flex-1 leading-relaxed">
                   <span className="font-semibold text-slate-800">{displayValue(item.responsibility)}</span>
                   <span className={item.supported ? 'text-slate-600 font-medium' : 'text-slate-500 italic'}>
-                    {' '}— {item.supported ? 'Supported' : item.partial ? 'Partially supported' : 'No direct match'}
+                    {' '}— {item.supported ? 'Supported' : 'No direct match'}
                     {item.evidence ? <span className="block mt-0.5 text-[10px] text-slate-600 font-normal not-italic">Matched from: &ldquo;{displayValue(item.evidence)}&rdquo;</span> : null}
                   </span>
                 </div>
@@ -574,11 +562,12 @@ function JobDetail({
           <ResumeTailorStudio
             resumeId={selectedResume}
             jobId={String(job.id ?? job.jobId)}
-            runId={runId}
             jobTitle={displayValue(job.title) || 'Role'}
             companyName={displayValue(job.company) || ''}
             initialSuggestions={inlineSuggestions}
-
+            onScoreUpdated={(ats, semantic, breakdown, scoreDetails) => {
+              onScoreUpdate?.(String(job.id ?? job.jobId), ats, semantic, breakdown, scoreDetails);
+            }}
             onClose={() => setIsTailoring(false)}
           />
         </div>
@@ -616,13 +605,40 @@ export default function JobsPage() {
   const [searchText, setSearchText] = useState('');
   const [listLocation, setListLocation] = useState('');
   const [mobileDetail, setMobileDetail] = useState(false);
-  const mobileBackRef = useRef<HTMLButtonElement>(null);
-  const returnToJob = useRef<HTMLButtonElement | null>(null);
-  const [prefs, setPrefs] = useState({ targetRole: '', location: 'India', minScore: 0, workMode: '', keywords: '', daysPosted: '7' });
+  const [prefs, setPrefs] = useState({ targetRole: '', location: 'India', minScore: 40, workMode: '', keywords: '', daysPosted: '7' });
   const [targetRoles, setTargetRoles] = useState<string[]>([]);
   const [roleDiscovery, setRoleDiscovery] = useState<any>(null);
   const [roleDiscoveryError, setRoleDiscoveryError] = useState('');
 
+  const handleScoreUpdate = useCallback((
+    jobId: string,
+    _updatedAts: number,
+    updatedSemantic: number,
+    updatedBreakdown?: Record<string, number> | BreakdownItem[] | null,
+    updatedScoreDetails?: ScoreDetails | null
+  ) => {
+    setJobs((prevJobs) =>
+      prevJobs.map((job) => {
+        const id = String(job.id ?? job.jobId);
+        if (id === jobId) {
+          let mappedBreakdown = job.breakdown;
+          if (updatedBreakdown) {
+            mappedBreakdown = Array.isArray(updatedBreakdown)
+              ? updatedBreakdown
+              : Object.entries(updatedBreakdown).map(([label, value]) => ({ label, value: Number(value) }));
+          }
+          return {
+            ...job,
+            fitScore: updatedSemantic,
+            matchScore: updatedSemantic,
+            breakdown: mappedBreakdown,
+            scoreDetails: updatedScoreDetails ?? job.scoreDetails,
+          };
+        }
+        return job;
+      })
+    );
+  }, []);
   const [lastRunDiagnostics, setLastRunDiagnostics] = useState<any>({});
   const [includeUnknownDates, setIncludeUnknownDates] = useState(true);
   const [verifiedOpenOnly, setVerifiedOpenOnly] = useState(false);
@@ -666,7 +682,7 @@ export default function JobsPage() {
          setPrefs((current) => ({
           ...current,
            targetRole: current.targetRole || roles?.[0] || '',
-            location: locations?.join('; ') || current.location || 'India',
+            location: locations?.[0] || current.location || 'India',
           workMode: (preferences?.work_modes ?? preferences?.workModes ?? []).join(','),
          }));
          if (roles?.length) { setTargetRoles(roles.slice(0, 3)); manualRoles.current=true; }
@@ -836,8 +852,7 @@ export default function JobsPage() {
         const db = Date.parse(b.postedAt || '') || 0;
         return (db - da) || (scoreOf(b) - scoreOf(a));
       }
-      const priority = (job: Job) => job.scoreDetails?.evidenceScore ?? (scoreOf(job) - (job.scoreDetails?.unverifiedPoints ?? job.scoreDetails?.dutyRankingAdjustment ?? 0));
-      return (priority(b) - priority(a)) || (scoreOf(b) - scoreOf(a)) || ((a.eligibility?.status === 'eligible' ? 0 : 1) - (b.eligibility?.status === 'eligible' ? 0 : 1));
+      return (scoreOf(b) - scoreOf(a)) || ((a.eligibility?.status === 'eligible' ? 0 : 1) - (b.eligibility?.status === 'eligible' ? 0 : 1));
     });
   }, [jobs, prefs.minScore, searchText, listLocation, sortBy]);
   const selected = useMemo(() => {
@@ -847,7 +862,7 @@ export default function JobsPage() {
     }
     return visibleJobs[Math.min(selectedIndex, Math.max(0, visibleJobs.length - 1))];
   }, [visibleJobs, selectedJobId, selectedIndex]);
-  const topMatches = visibleJobs.filter((job) => (job.scoreDetails?.evidenceScore ?? scoreOf(job)) >= 75).length;
+  const topMatches = visibleJobs.filter((job) => scoreOf(job) >= 75).length;
   const [reportCopied, setReportCopied] = useState(false);
   const copyMatches = async () => {
     try {
@@ -899,7 +914,7 @@ export default function JobsPage() {
 
       {showFilters && (
         <section className="jobs-filter-panel" aria-label="Search preferences">
-          <div className="mb-4 flex items-center justify-between"><div className="flex items-center gap-2 text-xs font-semibold text-stone-300"><Filter size={14} className="text-amber-300" /> Search profile</div><button onClick={() => setShowFilters(false)} aria-label="Close search preferences" className="rounded-lg p-1.5 text-stone-500 hover:bg-white/5 hover:text-white"><X size={14} /></button></div>
+          <div className="mb-4 flex items-center justify-between"><div className="flex items-center gap-2 text-xs font-semibold text-stone-300"><Filter size={14} className="text-amber-300" /> Search profile</div><button onClick={() => setShowFilters(false)} className="rounded-lg p-1.5 text-stone-500 hover:bg-white/5 hover:text-white"><X size={14} /></button></div>
           {/* Dedicated full-width Target Roles & AI Discovery Card */}
           <div className="target-roles-card rounded-xl border p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1068,11 +1083,10 @@ export default function JobsPage() {
         </section>
       )}
 
-       {jobs.some(job => job.scoreDetails?.semanticStatus === 'keyword-only') && <p role="status" className="text-sm text-amber-300">Some matches use keyword evidence only because semantic scoring was unavailable.</p>}
-      {error && <div role="alert" className="rounded-2xl border border-rose-400/15 bg-rose-400/[0.05] p-4 text-xs text-rose-200">{typeof error === 'string' ? error : JSON.stringify(error)}</div>}
+       {error && <div role="alert" className="rounded-2xl border border-rose-400/15 bg-rose-400/[0.05] p-4 text-xs text-rose-200">{typeof error === 'string' ? error : JSON.stringify(error)}</div>}
        {resumeLoadError && <div role="alert">Could not load your resumes: {resumeLoadError} <button type="button" className="jh-button-ghost" onClick={() => setResumeReload(value => value + 1)}>Retry loading resumes</button></div>}
-      {showFilters&&<label className="block text-xs text-slate-400" htmlFor="job-unknown-locations"><input id="job-unknown-locations" name="job-unknown-locations" type="checkbox" checked={includeUnknownLocations} onChange={e=>setIncludeUnknownLocations(e.target.checked)}/> Include jobs with unverified applicant location (India-only searches always require confirmed location eligibility)</label>}
-       {(runId || sources.length > 0 || Object.keys(rejectedReasons).length > 0) && <details className="jobs-diagnostics"><summary>Search coverage and provider details {sources.some(s => String(s.status).toLowerCase().includes('error')) ? '· some providers had issues' : sources.some(s => s.fallbackReason === 'budgetLimited' || s.status === 'budgetLimited') ? ' · provider budget reached' : ''}</summary><div className="jobs-diagnostics__body"><p>{lastRunDiagnostics.stages && <>{lastRunDiagnostics.stages.fetched} fetched entries. {lastRunDiagnostics.stages.unique} unique listings. {lastRunDiagnostics.stages.passedInitialFilters} passed initial filters. </>}{total} ranked. {jobs.length} loaded. {visibleJobs.length} shown. A job can count under more than one exclusion reason.</p>{sources.length > 0 ? <div className="mt-1 space-y-1">{sources.map((source, index) => <p key={`${displayValue(source.provider)}-${index}`} className="break-words"><strong>{displayValue(source.provider) || 'Provider unavailable'}</strong>: {displayValue(source.status) || 'status unavailable'} · {source.cacheHit === undefined ? 'cache unknown' : `cache ${displayValue(source.cacheHit)}`} · fetched {source.fetchedCount === undefined ? 'unknown' : displayValue(source.fetchedCount)}{displayValue(source.location) ? ` · ${displayValue(source.location)}` : ''}{displayValue(source.page) ? ` · page ${displayValue(source.page)}` : ''}{displayValue(source.fallbackReason) ? ` · fallback: ${displayValue(source.fallbackReason)}` : ''}{displayValue(source.errorCode) ? ` · error: ${displayValue(source.errorCode)}` : ''}</p>)}</div> : <p>Sources unavailable.</p>}{Object.keys(rejectedReasons).length > 0 && <p>Excluded: {Object.entries(rejectedReasons).map(([reason, count]) => `${displayValue(reason)} (${count})`).join(', ')}</p>}{lastRunDiagnostics.queries?.length ? <details><summary>Queries used ({lastRunDiagnostics.queries.length})</summary><pre>{JSON.stringify(lastRunDiagnostics.queries, null, 2)}</pre></details> : null}</div></details>}
+      {showFilters&&<label className="block text-xs text-slate-400" htmlFor="job-unknown-locations"><input id="job-unknown-locations" name="job-unknown-locations" type="checkbox" checked={includeUnknownLocations} onChange={e=>setIncludeUnknownLocations(e.target.checked)}/> Include jobs with unverified applicant location (may not accept applications from your country)</label>}
+       {(runId || sources.length > 0 || Object.keys(rejectedReasons).length > 0) && <details className="jobs-diagnostics"><summary>Search coverage and provider details {sources.some(s => String(s.status).toLowerCase().includes('error')) ? '· some providers had issues' : ''}</summary><div className="jobs-diagnostics__body"><p>These are the results loaded from this search. Provider availability and exclusions can affect coverage.</p>{sources.length > 0 ? <div className="mt-1 space-y-1">{sources.map((source, index) => <p key={`${displayValue(source.provider)}-${index}`} className="break-words"><strong>{displayValue(source.provider) || 'Provider unavailable'}</strong>: {displayValue(source.status) || 'status unavailable'} · {source.cacheHit === undefined ? 'cache unknown' : `cache ${displayValue(source.cacheHit)}`} · fetched {source.fetchedCount === undefined ? 'unknown' : displayValue(source.fetchedCount)}{displayValue(source.location) ? ` · ${displayValue(source.location)}` : ''}{displayValue(source.page) ? ` · page ${displayValue(source.page)}` : ''}{displayValue(source.fallbackReason) ? ` · fallback: ${displayValue(source.fallbackReason)}` : ''}{displayValue(source.errorCode) ? ` · error: ${displayValue(source.errorCode)}` : ''}</p>)}</div> : <p>Sources unavailable.</p>}{Object.keys(rejectedReasons).length > 0 && <p>Excluded: {Object.entries(rejectedReasons).map(([reason, count]) => `${displayValue(reason)} (${count})`).join(', ')}</p>}{lastRunDiagnostics.queries?.length ? <details><summary>Queries used ({lastRunDiagnostics.queries.length})</summary><pre>{JSON.stringify(lastRunDiagnostics.queries, null, 2)}</pre></details> : null}</div></details>}
 
        {loading || refreshing || loadingResumes ? (
         // Ranking can run 25–50 s behind provider scrapes + embeds — show a
@@ -1108,7 +1122,7 @@ export default function JobsPage() {
          <section className={`jobs-layout ${mobileDetail ? 'jobs-layout--detail' : ''}`}>
            <div className="job-list" aria-label="Ranked job matches">
               <div className="jobs-list-heading">
-                <p>Ranked opportunities <span>· Showing {visibleJobs.length} of {total}</span></p>
+                <p>Ranked opportunities</p>
                 <button
                   type="button"
                   onClick={copyMatches}
@@ -1136,14 +1150,10 @@ export default function JobsPage() {
                    key={jId || `${job.title}-${job.company}-${index}`}
                    job={job}
                    active={isActive}
-                   onSelect={event => {
-                     returnToJob.current = event.currentTarget;
+                   onSelect={() => {
                      setSelectedJobId(jId);
                      setSelectedIndex(index);
                      setMobileDetail(true);
-                     requestAnimationFrame(() => {
-                       if (mobileBackRef.current?.offsetParent) mobileBackRef.current.focus();
-                     });
                    }}
                  />
                );
@@ -1151,15 +1161,15 @@ export default function JobsPage() {
              {nextOffset !== null && <button className="jh-button-ghost mt-4 w-full" disabled={loadingMore} onClick={loadMore}>{loadingMore ? 'Loading…' : `Load more (${jobs.length} of ${total})`}</button>}
            </div>
 
-           <div className="jobs-detail-rail"><button ref={mobileBackRef} className="jobs-back" onClick={() => { setMobileDetail(false); requestAnimationFrame(() => returnToJob.current?.focus()); }}>← All matches</button>
+           <div className="jobs-detail-rail"><button className="jobs-back" onClick={()=>setMobileDetail(false)}>← All matches</button>
              {selected ? (
                 <JobDetail
                   job={selected}
-                  runId={runId ?? undefined}
                   selectedResume={selectedResume}
                   onRecheck={recheckAvailability}
                   onReportClosed={reportClosed}
                   checking={checkingAvailability}
+                  onScoreUpdate={handleScoreUpdate}
                 />
               ) : (
                 <div className="py-20 text-center text-sm text-slate-600">Select a job to inspect its match report.</div>

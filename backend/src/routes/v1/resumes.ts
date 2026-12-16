@@ -9,14 +9,12 @@ import parsePdfBuffer from '../../modules/parsing/pdfParser.js';
 import { cacheParsedResume } from '../../modules/parsing/parsedResumeCache.js';
 import { makeTiming } from '../../utils/serverTiming.js';
 import { buildResumeProfile, PROFILE_VERSION } from '../../modules/parsing/resumeProfile.js';
-import { uploadFile, downloadFile } from '../../modules/storage/supabaseStorage.js';
+import { uploadFile, deleteFile, downloadFile } from '../../modules/storage/supabaseStorage.js';
 import {
   getTailorSuggestionsHandler,
   applySuggestionHandler,
   getTailoredResumeHandler,
 } from '../../modules/tailoring/tailorController.js';
-
-import { processResumeFileDeletions } from '../../modules/storage/resumeFileDeletions.js';
 
 const router = Router();
 
@@ -66,7 +64,6 @@ router.post('/', requireSession, upload.single('resume'), async (req:any,res)=>{
     try {
       try {
         await client.query('BEGIN');
-        await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [userId]);
         await client.query('UPDATE resumes SET is_latest=false WHERE user_id=$1 AND is_latest=true', [userId]);
         const r = await client.query(
           `INSERT INTO resumes (id, user_id, original_filename, storage_bucket, storage_object_path, sha256, file_size_bytes, page_count, parser_version, processing_status, is_latest)
@@ -167,31 +164,31 @@ router.get('/:id', requireSession, uuidParam, async (req:any,res)=>{
 router.delete('/:id', requireSession, uuidParam, async (req:any,res)=>{
   const userId = String(req.user.id);
   const id = req.params.id;
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [userId]);
-    const deleted = await client.query('DELETE FROM resumes WHERE id=$1 AND user_id=$2 RETURNING is_latest', [id, userId]);
-    if (!deleted.rows.length) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ success: false, message: 'Resume not found' });
+    let row;
+    const r = await pool.query('SELECT * FROM resumes WHERE id=$1 AND user_id=$2', [id, userId]);
+    row = r.rows[0];
+    if (!row) {
+      // fallback old schema check
+      const r2 = await pool.query('SELECT * FROM resumes WHERE id=$1', [id]);
+      if (r2.rows[0] && String(r2.rows[0].user_id)!==userId) return res.status(403).json({ success:false, message:'Forbidden'});
+      if (!r2.rows[0]) return res.status(404).json({ success:false, message:'Resume not found'});
+      row = r2.rows[0];
     }
-    if (deleted.rows[0].is_latest) {
-      await client.query(`UPDATE resumes SET is_latest=true WHERE id=(
-        SELECT id FROM resumes WHERE user_id=$1 AND job_id IS NULL AND parent_resume_id IS NULL
-        ORDER BY created_at DESC, id DESC LIMIT 1
-      )`, [userId]);
-    }
-    await client.query('COMMIT');
-    void processResumeFileDeletions();
-    return res.json({ success: true, message: 'Resume deleted and file removal queued' });
-  } catch (error) {
-    await client.query('ROLLBACK');
-    console.error('[resumes] delete failed');
-    return res.status(500).json({ success: false, message: 'Resume deletion failed' });
-  } finally {
-    client.release();
-  }
+    const storagePath = row.storage_object_path || row.file_path;
+    const bucket = row.storage_bucket || 'resumes';
+    // delete storage
+    try { await deleteFile({bucket, path: storagePath, sha256: ""}); } catch{}
+    // delete related rows
+    await pool.query('DELETE FROM resume_embeddings WHERE resume_id=$1', [id]).catch(()=>{});
+    await pool.query('DELETE FROM resume_profiles WHERE resume_id=$1', [id]).catch(()=>{});
+    await pool.query('DELETE FROM analyses WHERE resume_id=$1', [id]).catch(()=>{});
+    await pool.query('DELETE FROM recommendations WHERE run_id IN (SELECT id FROM recommendation_runs WHERE resume_id=$1)', [id]).catch(()=>{});
+    await pool.query('DELETE FROM recommendation_runs WHERE resume_id=$1', [id]).catch(()=>{});
+    await pool.query('DELETE FROM job_recommendations WHERE resume_id=$1', [id]).catch(()=>{});
+    await pool.query('DELETE FROM resumes WHERE id=$1 AND user_id=$2', [id, userId]);
+    res.json({ success:true, message:'Resume deleted'});
+  } catch(e:any){ console.error(e); res.status(500).json({ success:false, message:e.message}); }
 });
 
 router.get('/:id/download', requireSession, uuidParam, async (req:any,res)=>{

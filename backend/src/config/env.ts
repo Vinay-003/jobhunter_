@@ -55,11 +55,6 @@ const envSchema = z.object({
   EMBEDDING_PROVIDER: z.enum(['mock','local','aws','auto']).default('auto'),
   LOCAL_EMBEDDING_MODEL: z.string().optional(),
   PYTHON_SERVICE_URL: z.string().optional(),
-  // Optional Dataglif+JobBERT sidecar (backend/python/jd_extract_service.py).
-  // Disabled by default; heuristic parseJd remains the fallback.
-  JD_MODEL_EXTRACTION_ENABLED: z.string().optional(),
-  JD_EXTRACT_SERVICE_URL: z.string().optional(),
-  JD_EXTRACT_TIMEOUT_MS: z.coerce.number().default(15000),
   MERCURY_API_KEY: z.string().optional(),
   MERCURY_BASE_URL: z.string().default('https://api.inceptionlabs.ai/v1/chat/completions'),
   MERCURY_MODEL: z.string().default('mercury-3'),

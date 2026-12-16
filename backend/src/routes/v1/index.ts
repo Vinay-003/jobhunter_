@@ -26,9 +26,6 @@ router.get('/health', async (req, res) => {
   const body: Record<string, unknown> = { success: true, status: 'ok', timestamp: new Date().toISOString(), version: 'v1' };
   if (String(req.query.deep ?? '') === '1') {
     body.storage = await probeStorage();
-    if (body.storage !== 'ok' && (process.env.NODE_ENV === 'production' || body.storage !== 'not-configured')) {
-      return res.status(503).json({ ...body, success: false, status: 'degraded' });
-    }
   }
   res.json(body);
 });

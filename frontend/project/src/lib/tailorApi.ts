@@ -23,25 +23,12 @@ export interface ScoreDelta {
 }
 
 export interface ApplySuggestionPayload {
-  runId?: string;
   suggestionId: string;
   acceptedText: string;
   section: string;
   bulletIndex?: number;
   itemIndex?: number;
   originalText?: string;
-}
-
-export interface ScoreDetails {
-  relevanceScore?: number;
-  seniorityPenalty?: number;
-  candidateSeniority?: string | null;
-  jobSeniority?: string | null;
-  semanticStatus?: 'embedded' | 'keyword-only';
-  scoreCap?: number | null;
-  scoreCapReasons?: string[];
-  skillEvidence?: Array<{ skill: string; source: 'demonstrated' | 'declared' | 'unverified' }>;
-  responsibilityMatches?: Array<{ responsibility: string; evidence: string | null; similarity?: number; rawCosine?: number; supported?: boolean; partial?: boolean }>;
 }
 
 export interface ApplySuggestionResult {
@@ -52,7 +39,7 @@ export interface ApplySuggestionResult {
   updatedScores: ScoreBreakdown;
   scoreDelta: ScoreDelta;
   updatedBreakdown?: Record<string, number> | null;
-  updatedScoreDetails?: ScoreDetails | null;
+  updatedScoreDetails?: any;
   pdfUrl: string;
   downloadUrl?: string;
   appliedSuggestion?: {
@@ -98,12 +85,11 @@ export interface ExistingTailoredResumeResponse {
  */
 export async function fetchJobSuggestions(
   resumeId: string,
-  jobId: string,
-  runId?: string
+  jobId: string
 ): Promise<FetchSuggestionsResponse> {
   const response = await api.post<FetchSuggestionsResponse>(
     `/resumes/${encodeURIComponent(resumeId)}/tailor/${encodeURIComponent(jobId)}/suggestions`,
-    { runId }
+    {}
   );
   return response.data;
 }

@@ -12,7 +12,7 @@ const preferenceSchema = z.object({
   workModes: z.array(z.string().trim().max(50)).max(10).optional(),
   emphasizedSkills: z.array(z.string().trim().max(100)).max(30).optional(),
   excludedRoles: z.array(z.string().trim().max(100)).max(20).optional(),
-  minSalary: z.number().int().nonnegative().max(2147483647).nullable().optional(),
+  minSalary: z.number().nonnegative().nullable().optional(),
 }).strict();
 const serialize = (p: any) => p ? {
   targetRoles: p.target_roles ?? [], seniority: p.seniority ?? [], locations: p.locations ?? [],

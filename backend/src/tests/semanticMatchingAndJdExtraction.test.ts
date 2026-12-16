@@ -97,7 +97,7 @@ Required Skills:
 
     // Required skill score must not be 30/30 (it was 30 previously!)
     expect(ranked.breakdown.requiredSkill).toBeLessThanOrEqual(15);
-    expect(ranked.fitScore - (ranked.scoreDetails?.unverifiedPoints ?? 0)).toBeLessThanOrEqual(45);
+    expect(ranked.fitScore).toBeLessThanOrEqual(45);
   });
 
   test('providerSkills from metadata are included in job skills and evaluation', async () => {
@@ -134,10 +134,8 @@ Required Skills:
 
     expect(ranked.matchedSkills).toContain('Node.js');
     expect(ranked.matchedSkills).toContain('PostgreSQL');
-    expect(ranked.missingSkills).toEqual([]);
-    expect(ranked.scoreDetails?.skillEvidence).toEqual(expect.arrayContaining([
-      { skill: 'NestJS', source: 'unverified' }, { skill: 'Docker', source: 'unverified' },
-    ]));
+    expect(ranked.missingSkills).toContain('NestJS');
+    expect(ranked.missingSkills).toContain('Docker');
   });
 
   test('semantic skill matching requires a resume mention — unrelated labels stay unverified', async () => {

@@ -1,5 +1,3 @@
-import { processRecommendationRuns } from './routes/v1/recommendations.js';
-import { processResumeFileDeletions } from './modules/storage/resumeFileDeletions.js';
 // src/server.ts
 import express from 'express';
 import cors from 'cors';
@@ -139,10 +137,6 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 async function startServer(): Promise<void> {
   await checkSchemaReadiness(db);
-  void processRecommendationRuns();
-  setInterval(() => void processRecommendationRuns(), 5_000).unref();
-  void processResumeFileDeletions();
-  setInterval(() => void processResumeFileDeletions(), 60_000).unref();
   app.listen(PORT, '0.0.0.0', () => {
   console.log('='.repeat(50));
   console.log(`🚀 Server is running on http://localhost:${PORT}`);
@@ -166,7 +160,7 @@ async function startServer(): Promise<void> {
   console.log('='.repeat(50));
   // Warm up local model in background so the first user request doesn't pay the
   // ~60-90s cold SentenceTransformer load (frontend jd-match timeout is 180s).
-  if ((process.env.EMBEDDING_PROVIDER || 'auto').toLowerCase() === 'local' || process.env.LOCAL_EMBEDDING_FALLBACK === 'true') {
+  if ((process.env.EMBEDDING_PROVIDER || 'auto').toLowerCase() === 'local') {
     console.log('[embeddings] warming up local model in background...');
     import('./providers/embeddings/LocalEmbeddingProvider.js').then(async ({ getLocalEmbeddingProvider }) => {
       try {

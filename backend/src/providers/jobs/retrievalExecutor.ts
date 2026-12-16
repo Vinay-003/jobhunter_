@@ -42,10 +42,10 @@ export async function executeRetrieval(
     });
     // Fair batches select distinct providers first, then fill remaining slots only when
     // explicitly configured above one per provider.
-    while (ready.length && calls < maxCalls && Date.now() - startedAt < deadlineMs) {
+    while (ready.length && calls < maxCalls) {
       const batch: RetrievalStep[] = [];
       const counts = new Map<string, number>();
-      for (let i = 0; i < ready.length && batch.length < Math.min(global, maxCalls - calls); i++) {
+      for (let i = 0; i < ready.length && batch.length < global; i++) {
         const provider = ready[i].provider;
         if ((counts.get(provider) ?? 0) < perProvider) { batch.push(ready[i]); counts.set(provider, (counts.get(provider) ?? 0) + 1); ready.splice(i, 1); i--; }
       }

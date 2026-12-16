@@ -12,9 +12,7 @@
     "start": "bun run src/server.ts",
     "build": "tsc",
     "migrate": "bun run src/db/migrate.ts",
-    "test": "bun test --parallel=1 --timeout=30000",
-    "test:unit": "bun test src/tests --parallel=1 --timeout=30000",
-    "test:matching-integration": "bun test tests/e2e/job_matching_integration.test.ts"
+    "test": "bun test --parallel=1 --timeout=30000"
   },
   "keywords": [
     "job-hunting",

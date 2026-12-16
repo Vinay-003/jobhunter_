@@ -56,7 +56,7 @@ test('extractClosureCandidateSnippets finds closure-adjacent sentences', () => {
   expect(snippets.some(s => s.includes('Senior Developer'))).toBe(false);
 });
 
-test('verifySemanticAvailability treats an unconfirmed semantic match as unknown', async () => {
+test('verifySemanticAvailability marks semantically closed jobs as closed', async () => {
   const closedJob = job({
     description: 'Great role at Acme Inc.\nApplications for this vacancy are now closed.\nGood luck.'
   });
@@ -81,7 +81,7 @@ test('verifySemanticAvailability treats an unconfirmed semantic match as unknown
   };
 
   const results = await verifySemanticAvailability([closedJob, activeJob], stubProvider as any);
-  expect(results[0].availability?.status).toBe('unknown');
+  expect(results[0].availability?.status).toBe('closed');
   expect(results[1].availability?.status).not.toBe('closed');
 });
 

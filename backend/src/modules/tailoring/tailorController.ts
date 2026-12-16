@@ -18,10 +18,22 @@ import {
   type ResumeProfile,
 } from '../parsing/resumeProfile.js';
 import { scoreReadiness, VERSION as SCORER_VERSION } from '../ats/readinessScorer.js';
-import { parseJdWithOptionalModel } from '../jd/jdModelExtractor.js';
-import { rankJob } from '../jobs/ranking.js';
+import { parseJd, type ParsedJobDescription } from '../jd/jdParser.js';
+import { matchJd } from '../jd/matcher.js';
+import { scoreJdRubric, JD_RUBRIC_VERSION } from '../analysis/jdRubric.js';
+import { rankJob, getRankingEmbeddingProvider } from '../jobs/ranking.js';
 import type { NormalizedJob } from '../../providers/jobs/JobProvider.js';
+import { professionalEvidence } from '../matching/evidenceBuilder.js';
+import { embedCached } from '../../providers/embeddings/embeddingCache.js';
+import { AwsSageMakerEmbeddingProvider } from '../../providers/embeddings/AwsSageMakerEmbeddingProvider.js';
+import { MockEmbeddingProvider } from '../../providers/embeddings/MockEmbeddingProvider.js';
 import { uploadFile, downloadFile } from '../storage/supabaseStorage.js';
+
+function getEmbeddingProvider() {
+  const p = (process.env.EMBEDDING_PROVIDER || 'auto').toLowerCase();
+  if (p === 'mock') return new MockEmbeddingProvider();
+  return new AwsSageMakerEmbeddingProvider();
+}
 
 async function loadResumeBuffer(resumeRow: any): Promise<Buffer> {
   const bucket = resumeRow.storage_bucket || 'resumes';
@@ -31,6 +43,91 @@ async function loadResumeBuffer(resumeRow: any): Promise<Buffer> {
   }
   const data = await downloadFile({ bucket, path: objectPath, sha256: '' });
   return Buffer.from(data);
+}
+
+function cosine(a: number[], b: number[]): number {
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  return dot / (Math.sqrt(na) * Math.sqrt(nb) || 1);
+}
+
+async function computeSemanticScore(
+  profile: ResumeProfile,
+  jd: ParsedJobDescription,
+  userId?: string
+): Promise<{ score: number; breakdown: any; responsibilityCoverage: any }> {
+  const deterministic = matchJd(profile, jd);
+  const resumeChunks = professionalEvidence(profile);
+  const jdChunks = (jd.responsibilities || []).map((r) => r.slice(0, 400).trim()).filter(Boolean);
+
+  if (!jdChunks.length || !resumeChunks.length) {
+    const fallbackCoverage = (jd.responsibilities || []).map((resp) => ({
+      responsibility: resp,
+      matchScore: 0,
+      candidateEvidence: null,
+    }));
+    const rubric = scoreJdRubric(profile, jd, deterministic, fallbackCoverage);
+    return { score: rubric.score ?? 0, breakdown: rubric.breakdown, responsibilityCoverage: fallbackCoverage };
+  }
+
+  const provider = getRankingEmbeddingProvider();
+  const identity = (provider as any).modelRevision ? {
+    modelId: String(provider.modelId || 'anass1209/resume-job-matcher-all-MiniLM-L6-v2'),
+    modelRevision: String((provider as any).modelRevision),
+  } : null;
+
+  let responsibilityCoverage = (jd.responsibilities || []).map((resp) => ({
+    responsibility: resp,
+    matchScore: 0,
+    candidateEvidence: null as string | null,
+  }));
+
+  try {
+    const uniq = Array.from(new Set([...resumeChunks, ...jdChunks]));
+    const resp = await embedCached(
+      pool,
+      provider,
+      [
+        { purpose: 'resume', ownerId: userId, texts: resumeChunks.map((t) => t.trim()).filter(Boolean) },
+        { purpose: 'jd', texts: jdChunks.map((t) => t.trim()).filter(Boolean) },
+      ],
+      identity
+    );
+
+    const byText = new Map<string, number[]>();
+    [...resumeChunks, ...jdChunks].forEach((text, i) => byText.set(text.trim(), resp.groups.flat()[i]));
+
+    responsibilityCoverage = jd.responsibilities.map((resp) => {
+      const jv = byText.get(resp.slice(0, 400).trim()) || byText.get(resp.trim());
+      if (!jv) return { responsibility: resp, matchScore: 0, candidateEvidence: null };
+      let best = -1;
+      let bestChunk: string | null = null;
+      for (const rc of resumeChunks) {
+        const rv = byText.get(rc.trim());
+        if (!rv) continue;
+        const s = cosine(jv, rv);
+        if (s > best) {
+          best = s;
+          bestChunk = rc;
+        }
+      }
+      const sc = Math.max(0, Math.min(1, best));
+      return {
+        responsibility: resp,
+        matchScore: Number(sc.toFixed(3)),
+        candidateEvidence: bestChunk && sc >= 0.45 ? bestChunk.slice(0, 200) : null,
+      };
+    });
+  } catch (err: any) {
+    console.warn('[tailorController] Embeddings calculation failed:', err.message);
+  }
+
+  const rubric = scoreJdRubric(profile, jd, deterministic, responsibilityCoverage);
+  return { score: rubric.score ?? 0, breakdown: rubric.breakdown, responsibilityCoverage };
 }
 
 /**
@@ -138,25 +235,6 @@ function toNormalizedJob(jobRow: any, jobDescription: string): NormalizedJob {
   };
 }
 
-async function loadScoredJob(userId: string, resumeId: string, jobId: string, runId: unknown) {
-  if (runId === undefined) {
-    const result = await pool.query('SELECT * FROM jobs WHERE id=$1', [jobId]);
-    return { job: result.rows[0], preferences: await getUserSearchPreferences(userId) };
-  }
-  if (typeof runId !== 'string' || !isUuid(runId)) return { job: null, preferences: undefined };
-  const result = await pool.query(`SELECT r.job_snapshot_json, rr.preferences_snapshot_json, rr.query_plan_json
-    FROM recommendations r JOIN recommendation_runs rr ON rr.id=r.run_id
-    WHERE rr.id=$1 AND rr.user_id=$2 AND rr.resume_id=$3 AND r.job_id=$4 AND rr.status='completed'`,
-    [runId, userId, resumeId, jobId]);
-  const row = result.rows[0];
-  if (!row) return { job: null, preferences: undefined };
-  return {
-    job: { ...row.job_snapshot_json, id: jobId },
-    preferences: { ...row.preferences_snapshot_json,
-      targetRoles: row.query_plan_json?.searchRoles ?? row.preferences_snapshot_json?.targetRoles },
-  };
-}
-
 async function getUserSearchPreferences(userId: string) {
   try {
     const prefRes = await pool.query('SELECT * FROM user_job_preferences WHERE user_id=$1 LIMIT 1', [userId]);
@@ -187,18 +265,34 @@ export async function getTailorSuggestionsHandler(req: Request, res: Response) {
 
   try {
     // 1. Fetch base master resume to guarantee a clean starting point
-    const rRes = await pool.query('SELECT * FROM resumes WHERE id=$1 AND user_id=$2', [resumeId, userId]);
-    const resumeRow = rRes.rows[0];
-    if (!resumeRow) return res.status(404).json({ success: false, message: 'Resume not found' });
+    const rRes = await pool.query(
+      `SELECT * FROM resumes 
+       WHERE user_id=$2 AND (id=$1 OR (parent_resume_id IS NULL AND job_id IS NULL))
+       ORDER BY (parent_resume_id IS NULL AND job_id IS NULL) DESC, created_at DESC 
+       LIMIT 1`,
+      [resumeId, userId]
+    );
+    let resumeRow = rRes.rows[0];
+    if (!resumeRow) {
+      const fallback = await pool.query('SELECT * FROM resumes WHERE id=$1', [resumeId]);
+      if (fallback.rows[0] && String(fallback.rows[0].user_id) !== userId) {
+        return res.status(403).json({ success: false, message: 'Forbidden' });
+      }
+      if (!fallback.rows[0]) {
+        return res.status(404).json({ success: false, message: 'Resume not found' });
+      }
+      resumeRow = fallback.rows[0];
+    }
 
     // 2. Fetch job
-    const { job: jobRow, preferences: searchPreferences } = await loadScoredJob(userId, resumeId, jobId, req.body?.runId);
+    const jRes = await pool.query('SELECT * FROM jobs WHERE id=$1', [jobId]);
+    const jobRow = jRes.rows[0];
     if (!jobRow) {
       return res.status(404).json({ success: false, message: 'Job not found' });
     }
 
     const jobDescription = jobRow.description || jobRow.job_description || jobRow.snippet || '';
-    const parsedJd = await parseJdWithOptionalModel(jobDescription);
+    const parsedJd = parseJd(jobDescription);
 
     // 3. Load & parse base resume
     const resumeBuf = await loadResumeBuffer(resumeRow);
@@ -207,6 +301,7 @@ export async function getTailorSuggestionsHandler(req: Request, res: Response) {
     const sectionsData = buildParsedResumeSections(parsedDoc, profile);
 
     // 4. Compute current rank & identify specific gaps
+    const searchPreferences = await getUserSearchPreferences(userId);
     const normalizedJob = toNormalizedJob(jobRow, jobDescription);
     const rank = await rankJob(profile, normalizedJob, { preferences: searchPreferences, ownerId: userId }).catch(() => null);
     const responsibilityMatches = rank?.scoreDetails?.responsibilityMatches || [];
@@ -271,16 +366,33 @@ export async function applySuggestionHandler(req: Request, res: Response) {
 
   try {
     // 1. Fetch base master resume & job
-    const rRes = await pool.query('SELECT * FROM resumes WHERE id=$1 AND user_id=$2', [resumeId, userId]);
-    const resumeRow = rRes.rows[0];
-    if (!resumeRow) return res.status(404).json({ success: false, message: 'Resume not found' });
+    const rRes = await pool.query(
+      `SELECT * FROM resumes 
+       WHERE user_id=$2 AND (id=$1 OR (parent_resume_id IS NULL AND job_id IS NULL))
+       ORDER BY (parent_resume_id IS NULL AND job_id IS NULL) DESC, created_at DESC 
+       LIMIT 1`,
+      [resumeId, userId]
+    );
+    let resumeRow = rRes.rows[0];
+    if (!resumeRow) {
+      const fallback = await pool.query('SELECT * FROM resumes WHERE id=$1', [resumeId]);
+      if (fallback.rows[0] && String(fallback.rows[0].user_id) !== userId) {
+        return res.status(403).json({ success: false, message: 'Forbidden' });
+      }
+      if (!fallback.rows[0]) {
+        return res.status(404).json({ success: false, message: 'Resume not found' });
+      }
+      resumeRow = fallback.rows[0];
+    }
 
-    const { job: jobRow, preferences: searchPreferences } = await loadScoredJob(userId, resumeId, jobId, req.body?.runId);
+    const jRes = await pool.query('SELECT * FROM jobs WHERE id=$1', [jobId]);
+    const jobRow = jRes.rows[0];
     if (!jobRow) {
       return res.status(404).json({ success: false, message: 'Job not found' });
     }
 
     const jobDescription = jobRow.description || jobRow.job_description || jobRow.snippet || '';
+    const parsedJd = parseJd(jobDescription);
 
     // 2. Load current resume content & profile
     const currentBuf = await loadResumeBuffer(resumeRow);
@@ -302,21 +414,61 @@ export async function applySuggestionHandler(req: Request, res: Response) {
 
     // 4. Check for existing tailored resume for this user & job to establish true baseline
     const existingTailored = await pool.query(
-      `SELECT * FROM resumes WHERE user_id=$1 AND job_id=$2 AND parent_resume_id=$3 ORDER BY created_at DESC LIMIT 1`,
-      [userId, jobId, resumeRow.parent_resume_id ?? resumeRow.id]
+      `SELECT * FROM resumes WHERE user_id=$1 AND job_id=$2 ORDER BY created_at DESC LIMIT 1`,
+      [userId, jobId]
     );
 
     const targetSeniority = (currentProfile.seniority as any) || undefined;
+    const searchPreferences = await getUserSearchPreferences(userId);
     const normalizedJob = toNormalizedJob(jobRow, jobDescription);
 
-    const baselineDoc = existingTailored.rows[0]
-      ? await parsePdfBuffer(await loadResumeBuffer(existingTailored.rows[0]))
-      : currentParsedDoc;
-    const baselineProfile = existingTailored.rows[0] ? buildResumeProfile(baselineDoc) : currentProfile;
-    const baselineAtsScore = scoreReadiness(baselineDoc, baselineProfile, targetSeniority).score;
-    const baselineSemanticScore = (await rankJob(baselineProfile, normalizedJob, {
-      preferences: searchPreferences, ownerId: userId
-    })).fitScore;
+    let baselineAtsScore: number;
+    let baselineSemanticScore: number;
+
+    if (existingTailored.rows[0]) {
+      // Incremental baseline: fetch the score directly recorded on the previous tailored resume
+      const prevAnalysis = await pool.query(
+        `SELECT readiness_score, jd_match_score FROM analyses 
+         WHERE user_id=$1 AND job_id=$2 AND resume_id=$3 
+         ORDER BY created_at DESC LIMIT 1`,
+        [userId, jobId, existingTailored.rows[0].id]
+      ).catch(() => ({ rows: [] }));
+
+      if (
+        prevAnalysis.rows[0] &&
+        prevAnalysis.rows[0].readiness_score != null &&
+        prevAnalysis.rows[0].jd_match_score != null
+      ) {
+        baselineAtsScore = Number(prevAnalysis.rows[0].readiness_score);
+        baselineSemanticScore = Number(prevAnalysis.rows[0].jd_match_score);
+      } else {
+        const tailoredBuf = await loadResumeBuffer(existingTailored.rows[0]);
+        const tailoredParsedDoc = await parsePdfBuffer(tailoredBuf);
+        const tailoredProfile = buildResumeProfile(tailoredParsedDoc);
+        const oldReadiness = scoreReadiness(tailoredParsedDoc, tailoredProfile, targetSeniority);
+        const oldRank = await rankJob(tailoredProfile, normalizedJob, { preferences: searchPreferences, ownerId: userId }).catch(() => null);
+        baselineAtsScore = oldReadiness.score;
+        baselineSemanticScore = oldRank?.fitScore ?? (await computeSemanticScore(tailoredProfile, parsedJd, userId)).score;
+      }
+    } else {
+      // First suggestion baseline: master base resume
+      const oldReadiness = scoreReadiness(currentParsedDoc, currentProfile, targetSeniority);
+      const recRes = await pool.query(
+        `SELECT r.fit_score 
+         FROM recommendations r
+         JOIN recommendation_runs rr ON rr.id = r.run_id
+         WHERE rr.user_id = $1 AND r.job_id = $2
+         ORDER BY rr.created_at DESC LIMIT 1`,
+        [userId, jobId]
+      ).catch(() => ({ rows: [] }));
+      const savedRecScore = recRes.rows[0]?.fit_score;
+
+      const oldRank = await rankJob(currentProfile, normalizedJob, { preferences: searchPreferences, ownerId: userId }).catch(() => null);
+      baselineAtsScore = oldReadiness.score;
+      baselineSemanticScore = (typeof savedRecScore === 'number' && savedRecScore > 0)
+        ? savedRecScore
+        : (oldRank?.fitScore ?? (await computeSemanticScore(currentProfile, parsedJd, userId)).score);
+    }
 
     const previousScores = {
       atsScore: baselineAtsScore,
@@ -338,22 +490,62 @@ export async function applySuggestionHandler(req: Request, res: Response) {
     const normOrig = originalText ? normalizeText(originalText) : '';
     const targetSection = section || 'experience';
 
-    if (targetSection === 'experience' || targetSection === 'projects') {
-      const items = structured[targetSection] ?? [];
-      const item = items[itemIndex];
-      if (!item || !normOrig) {
-        return res.status(409).json({ success: false, message: 'The selected bullet changed. Refresh suggestions and try again.' });
+    if (targetSection === 'experience') {
+      structured.experience = structured.experience || [];
+      const expItem = structured.experience[itemIndex] || structured.experience[0];
+      if (expItem) {
+        expItem.bullets = expItem.bullets || [];
+        let matchIdx = normOrig ? expItem.bullets.findIndex((b) => normalizeText(b) === normOrig) : -1;
+        // Fallback: search across all experience items if not in target item
+        if (matchIdx === -1 && normOrig) {
+          for (const item of structured.experience) {
+            item.bullets = item.bullets || [];
+            const found = item.bullets.findIndex((b) => normalizeText(b) === normOrig);
+            if (found !== -1) {
+              item.bullets[found] = acceptedText.trim();
+              matchIdx = found;
+              break;
+            }
+          }
+        }
+        if (matchIdx === -1) {
+          if (typeof bulletIndex === 'number' && expItem.bullets[bulletIndex] !== undefined) {
+            expItem.bullets[bulletIndex] = acceptedText.trim();
+          } else {
+            expItem.bullets.push(acceptedText.trim());
+          }
+        } else {
+          expItem.bullets[matchIdx] = acceptedText.trim();
+        }
       }
-      const matches = (item.bullets ?? []).flatMap((bullet, index) =>
-        normalizeText(bullet) === normOrig ? [index] : []
-      );
-      const index = typeof bulletIndex === 'number' && matches.includes(bulletIndex)
-        ? bulletIndex
-        : matches.length === 1 ? matches[0] : undefined;
-      if (index === undefined) {
-        return res.status(409).json({ success: false, message: 'The selected bullet changed. Refresh suggestions and try again.' });
+    } else if (targetSection === 'projects') {
+      structured.projects = structured.projects || [];
+      const projItem = structured.projects[itemIndex] || structured.projects[0];
+      if (projItem) {
+        projItem.bullets = projItem.bullets || [];
+        let matchIdx = normOrig ? projItem.bullets.findIndex((b) => normalizeText(b) === normOrig) : -1;
+        // Fallback: search across all project items if not in target item
+        if (matchIdx === -1 && normOrig) {
+          for (const item of structured.projects) {
+            item.bullets = item.bullets || [];
+            const found = item.bullets.findIndex((b) => normalizeText(b) === normOrig);
+            if (found !== -1) {
+              item.bullets[found] = acceptedText.trim();
+              matchIdx = found;
+              break;
+            }
+          }
+        }
+        if (matchIdx === -1) {
+          if (typeof bulletIndex === 'number' && projItem.bullets[bulletIndex] !== undefined) {
+            projItem.bullets[bulletIndex] = acceptedText.trim();
+          } else {
+            projItem.bullets.push(acceptedText.trim());
+          }
+        } else {
+          projItem.bullets[matchIdx] = acceptedText.trim();
+        }
       }
-      item.bullets![index] = acceptedText.trim();
     } else if (targetSection === 'summary') {
       structured.summary = acceptedText.trim();
     }
@@ -365,8 +557,8 @@ export async function applySuggestionHandler(req: Request, res: Response) {
 
     // 7. Recalculate new scores
     const newReadiness = scoreReadiness(updatedParsedDoc, updatedProfile, targetSeniority);
-    const newRank = await rankJob(updatedProfile, normalizedJob, { preferences: searchPreferences, ownerId: userId });
-    const newSemanticScore = newRank.fitScore;
+    const newRank = await rankJob(updatedProfile, normalizedJob, { preferences: searchPreferences, ownerId: userId }).catch(() => null);
+    const newSemanticScore = newRank?.fitScore ?? (await computeSemanticScore(updatedProfile, parsedJd, userId)).score;
 
     const updatedScores = {
       atsScore: newReadiness.score,
@@ -390,90 +582,100 @@ export async function applySuggestionHandler(req: Request, res: Response) {
     const sha256 = crypto.createHash('sha256').update(updatedPdfBuffer).digest('hex');
     const parserVersion = PROFILE_VERSION;
 
+    // 9. Insert into resumes table
+    await pool.query(
+      `INSERT INTO resumes (
+        id, user_id, original_filename, storage_bucket, storage_object_path,
+        sha256, file_size_bytes, page_count, parser_version, processing_status,
+        is_latest, job_id, parent_resume_id, tailored_content_json
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'ready', false, $10, $11, $12)`,
+      [
+        tailoredResumeId,
+        userId,
+        filename,
+        storageRef.bucket,
+        storageRef.path,
+        sha256,
+        updatedPdfBuffer.length,
+        updatedParsedDoc.layoutSignals.pageCount || 1,
+        parserVersion,
+        jobId,
+        resumeRow.parent_resume_id || resumeRow.id,
+        JSON.stringify(structured),
+      ]
+    );
+
+    // 10. Insert into resume_profiles table
+    await pool.query(
+      `INSERT INTO resume_profiles (resume_id, profile_json, profile_version)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (resume_id) DO UPDATE SET profile_json = $2, profile_version = $3, updated_at = now()`,
+      [tailoredResumeId, JSON.stringify(updatedProfile), parserVersion]
+    );
+
+    // 11. Save snapshot in analyses table
     const analysisId = crypto.randomUUID();
     const createdAt = new Date().toISOString();
-    const client = await pool.connect();
+    const breakdown = {
+      readiness: newReadiness.breakdown,
+      jdMatch: newRank?.breakdown || {},
+      scoreDelta,
+    };
+    const evidence = {
+      rules: newReadiness.rules,
+      findings: newReadiness.findings,
+      responsibilityCoverage: newRank?.scoreDetails?.responsibilityMatches || [],
+      appliedSuggestionId: suggestionId,
+      verifiedSkillsUsed: guard.verifiedSkillsUsed,
+    };
+
     try {
-      await client.query('BEGIN');
-      // 9. Insert into resumes table
-      await client.query(
-        `INSERT INTO resumes (
-          id, user_id, original_filename, storage_bucket, storage_object_path,
-          sha256, file_size_bytes, page_count, parser_version, processing_status,
-          is_latest, job_id, parent_resume_id, tailored_content_json
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'ready', false, $10, $11, $12)`,
+      await pool.query(
+        `INSERT INTO analyses (
+          id, user_id, resume_id, job_id, analysis_type, readiness_score, jd_match_score,
+          score_breakdown_json, evidence_json, scorer_version, parser_version,
+          result_schema_version, profile_version, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         [
-          tailoredResumeId,
+          analysisId,
           userId,
-          filename,
-          storageRef.bucket,
-          storageRef.path,
-          sha256,
-          updatedPdfBuffer.length,
-          updatedParsedDoc.layoutSignals.pageCount || 1,
-          parserVersion,
+          tailoredResumeId,
           jobId,
-          resumeRow.parent_resume_id || resumeRow.id,
-          JSON.stringify(structured),
+          'tailored_match',
+          updatedScores.atsScore,
+          updatedScores.semanticScore,
+          JSON.stringify(breakdown),
+          JSON.stringify(evidence),
+          SCORER_VERSION,
+          parserVersion,
+          1,
+          parserVersion,
+          createdAt,
         ]
       );
+    } catch (dbErr: any) {
+      console.warn('[tailorController] Failed to save analysis snapshot (non-fatal):', dbErr.message);
+    }
 
-      // 10. Insert into resume_profiles table
-      await client.query(
-        `INSERT INTO resume_profiles (resume_id, profile_json, profile_version)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (resume_id) DO UPDATE SET profile_json = $2, profile_version = $3, updated_at = now()`,
-        [tailoredResumeId, JSON.stringify(updatedProfile), parserVersion]
+    // 12. Sync updated score to recommendations table so job card and header stay aligned
+    try {
+      await pool.query(
+        `UPDATE recommendations r
+         SET fit_score = $1,
+             breakdown_json = $2,
+             job_snapshot_json = jsonb_set(COALESCE(r.job_snapshot_json, '{}'::jsonb), '{scoreDetails}', $3::jsonb)
+         FROM recommendation_runs rr
+         WHERE r.run_id = rr.id AND rr.user_id = $4 AND r.job_id = $5`,
+        [
+          updatedScores.semanticScore,
+          JSON.stringify(newRank?.breakdown || {}),
+          JSON.stringify(newRank?.scoreDetails || {}),
+          userId,
+          jobId,
+        ]
       );
-
-      // 11. Save snapshot in analyses table
-      const breakdown = {
-        readiness: newReadiness.breakdown,
-        jdMatch: newRank.breakdown,
-        fitScoreDetails: newRank.scoreDetails,
-        scoreDelta,
-      };
-      const evidence = {
-        rules: newReadiness.rules,
-        findings: newReadiness.findings,
-        responsibilityCoverage: newRank?.scoreDetails?.responsibilityMatches || [],
-        appliedSuggestionId: suggestionId,
-        verifiedSkillsUsed: guard.verifiedSkillsUsed,
-      };
-
-        await client.query(
-          `INSERT INTO analyses (
-            id, user_id, resume_id, job_id, analysis_type, readiness_score, jd_match_score,
-            score_breakdown_json, evidence_json, scorer_version, parser_version,
-            result_schema_version, profile_version, created_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-          [
-            analysisId,
-            userId,
-            tailoredResumeId,
-            jobId,
-            'tailored_match',
-            updatedScores.atsScore,
-            updatedScores.semanticScore,
-            JSON.stringify(breakdown),
-            JSON.stringify(evidence),
-            SCORER_VERSION,
-            parserVersion,
-            1,
-            parserVersion,
-            createdAt,
-          ]
-        );
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      await client.query(
-        'INSERT INTO resume_file_deletions (bucket, object_path) VALUES ($1,$2) ON CONFLICT DO NOTHING',
-        [storageRef.bucket, storageRef.path]
-      ).catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
+    } catch (recErr: any) {
+      console.warn('[tailorController] Failed to sync recommendations table (non-fatal):', recErr.message);
     }
 
     return res.json({
@@ -514,11 +716,9 @@ export async function getTailoredResumeHandler(req: Request, res: Response) {
   try {
     const rRes = await pool.query(
       `SELECT * FROM resumes 
-       WHERE user_id=$1 AND job_id=$2 AND parent_resume_id=(
-         SELECT COALESCE(parent_resume_id, id) FROM resumes WHERE id=$3 AND user_id=$1
-       )
+       WHERE user_id=$1 AND job_id=$2 
        ORDER BY created_at DESC LIMIT 1`,
-      [userId, jobId, resumeId]
+      [userId, jobId]
     );
 
     const tailoredRow = rRes.rows[0];

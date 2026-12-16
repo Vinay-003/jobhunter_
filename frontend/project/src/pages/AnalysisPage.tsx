@@ -211,7 +211,7 @@ type StoredEvidence = Pick<Readiness, 'rules' | 'strengths' | 'warnings' | 'prio
   Pick<JdMatch, 'responsibilityCoverage' | 'deterministic'> & {
     findings?: ResumeFinding[];
   };
-type AnalysisLocationState = { notice?: string };
+type AnalysisLocationState = { initialAnalysis?: ViewModel & { analysis?: Readiness }; fileName?: string; createdAt?: string; notice?: string };
 
 function parseJson<T>(value: unknown): T | undefined {
   if (!value) return undefined;
@@ -1018,8 +1018,8 @@ export default function AnalysisPage({ initialView }: { initialView?: ViewModel 
   const { id } = useParams();
   const location = useLocation();
   const locationState = location.state as AnalysisLocationState | null;
-  const initial: (ViewModel & { analysis?: Readiness }) | undefined = initialView;
-  const [view, setView] = useState<ViewModel | null>(() => initial ? { ...initial, readiness: initial.readiness ?? initial.analysis ?? {}, fileName: initial.fileName, createdAt: initial.createdAt } : null);
+  const initial: (ViewModel & { analysis?: Readiness }) | undefined = initialView ?? locationState?.initialAnalysis;
+  const [view, setView] = useState<ViewModel | null>(() => initial ? { ...initial, readiness: initial.readiness ?? initial.analysis ?? {}, fileName: initial.fileName ?? locationState?.fileName, createdAt: initial.createdAt ?? locationState?.createdAt } : null);
   const [loading, setLoading] = useState(!initial);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<Tab>('overview');
@@ -1029,13 +1029,12 @@ export default function AnalysisPage({ initialView }: { initialView?: ViewModel 
     setError('');
     setTab('overview');
     if (initial) {
-      setView({ ...initial, readiness: initial.readiness ?? initial.analysis ?? {}, fileName: initial.fileName, createdAt: initial.createdAt });
+      setView({ ...initial, readiness: initial.readiness ?? initial.analysis ?? {}, fileName: initial.fileName ?? locationState?.fileName, createdAt: initial.createdAt ?? locationState?.createdAt });
       setLoading(false);
       return;
     }
     if (!id) return;
     let cancelled = false;
-    setView(null);
     setLoading(true);
     api.get(`/analyses/${id}`).then(async response => {
       const body = response.data as { analysis?: AnalysisRow } & AnalysisRow;
@@ -1045,7 +1044,7 @@ export default function AnalysisPage({ initialView }: { initialView?: ViewModel 
       if (!cancelled) setView(viewModelFromAnalysisRow(row, fileName));
     }).catch(err => { if (!cancelled) setError((err as { status?: number })?.status === 404 ? 'This report could not be found — it may have been deleted. Run the analysis again to create a new one.' : getApiErrorMessage(err)); }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [id, initial]);
+  }, [id, initial, locationState?.fileName, locationState?.createdAt]);
   const downloadMarkdown = () => { if (!view) return; const blob = new Blob([buildReportMarkdown(view)], { type: 'text/markdown' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `jobhunter-report-${id || 'resume'}.md`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
   const copyMarkdown = async () => { if (!view) return; try { await navigator.clipboard.writeText(buildReportMarkdown(view)); setCopyError(''); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { setCopyError('Could not copy the report. Download the Markdown file instead.'); } };
   if (loading) return <div className="workspace-page report-page analysis-loading" aria-busy="true" aria-label="Loading your report"><div className="report-toolbar analysis-skeleton-line"/><div className="report-hero analysis-skeleton-hero"><div className="analysis-skeleton-line"/><div className="analysis-skeleton-line"/><div className="analysis-skeleton-line"/></div><div className="analysis-skeleton-line"/></div>;

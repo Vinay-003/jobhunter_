@@ -24,7 +24,7 @@ interface AuthState {
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<AuthResult>;
   signup: (username: string, email: string, password: string) => Promise<AuthResult>;
-  verifyOtp: (email: string, otp: string, purpose?: 'verification' | 'login', password?: string) => Promise<void>;
+  verifyOtp: (email: string, otp: string, purpose?: 'verification' | 'login') => Promise<void>;
   resendOtp: (email: string, purpose?: 'verification' | 'login') => Promise<void>;
   logout: () => Promise<void>;
   logoutAll: () => Promise<void>;
@@ -45,14 +45,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const run = (async () => {
       try {
         setLoading(true);
-        const res = await api.get('/auth/session', { timeout: 30000 });
         await ensureCsrfToken();
+        const res = await api.get('/auth/session', { timeout: 8000 });
         const u = (res.data as { user?: User })?.user ?? null;
         setUser(u);
         setError(null);
-      } catch (err) {
+      } catch {
+        // No session / timeout / network failure -> unauthenticated (guest)
         setUser(null);
-        setError((err as { status?: number })?.status === 401 ? null : getApiErrorMessage(err));
       } finally {
         setLoading(false);
       }
@@ -82,7 +82,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (err) {
       const msg = getApiErrorMessage(err);
       setError(msg);
-      throw err;
+      throw new Error(msg);
     } finally {
       setLoading(false);
     }
@@ -109,12 +109,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const verifyOtp = async (email: string, otp: string, purpose?: 'verification' | 'login', password?: string) => {
+  const verifyOtp = async (email: string, otp: string, purpose?: 'verification' | 'login') => {
     setLoading(true);
     setError(null);
     try {
       await ensureCsrfToken();
-      const res = await api.post('/auth/verify-otp', { email, otp, purpose, password });
+      const res = await api.post('/auth/verify-otp', { email, otp, purpose });
       const data = res.data as { user?: User };
       if (data.user) {
         setUser(data.user);

@@ -14,11 +14,6 @@ describe('database schema readiness', () => {
          { version: '008_embedding_cache' },
          { version: '009_recommendation_profile_version' },
          { version: '010_auth_otp_and_verification' },
-         { version: '011_otp_attempts' },
-         { version: '012_per_job_resumes' },
-         { version: '013_restrict_client_table_access' },
-         { version: '014_retry_resume_file_deletions' },
-         { version: '015_durable_recommendation_runs' },
        ],
       [
         { table_name: 'analyses', column_name: 'result_schema_version' },

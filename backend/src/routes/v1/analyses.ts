@@ -7,7 +7,7 @@ import { requireSession as authenticateAny } from '../../middleware/requireSessi
 import { loadParsedResume } from '../../modules/parsing/parsedResumeCache.js';
 import { buildResumeProfile, buildParsedResumeSections, PROFILE_VERSION } from '../../modules/parsing/resumeProfile.js';
 import { scoreReadiness, VERSION as SCORER_VERSION } from '../../modules/ats/readinessScorer.js';
-import { parseJdWithOptionalModel } from '../../modules/jd/jdModelExtractor.js';
+import { parseJd } from '../../modules/jd/jdParser.js';
 import { matchJd } from '../../modules/jd/matcher.js';
 import { downloadFile } from '../../modules/storage/supabaseStorage.js';
 import { MockEmbeddingProvider } from '../../providers/embeddings/MockEmbeddingProvider.js';
@@ -152,7 +152,7 @@ router.post('/jd-match', authenticateAny, validate({ body: z.object({ resumeId: 
     const profile = buildResumeProfile(parsed);
     const parsedSectionsData = buildParsedResumeSections(parsed, profile);
     const readiness = scoreReadiness(parsed, profile, targetLevel);
-    const jd = await parseJdWithOptionalModel(jobDescription);
+    const jd = parseJd(jobDescription);
     // deterministic match
     const deterministic = matchJd(profile, jd);
     const resumeChunks = professionalEvidence({ ...profile, skills: [] });

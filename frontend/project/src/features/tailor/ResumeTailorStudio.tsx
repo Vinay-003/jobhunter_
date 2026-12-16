@@ -15,7 +15,6 @@ import {
   fetchExistingTailoredResume,
   type TailorSuggestion,
   type ApplySuggestionResult,
-  type ScoreDetails,
 } from '../../lib/tailorApi';
 import SuggestionCard from './SuggestionCard';
 import ScoreRecalculationBanner from './ScoreRecalculationBanner';
@@ -24,7 +23,6 @@ import PdfPreviewModal from '../../components/PdfPreviewModal';
 export interface ResumeTailorStudioProps {
   resumeId: string;
   jobId: string;
-  runId?: string;
   jobTitle?: string;
   companyName?: string;
   initialSuggestions?: TailorSuggestion[];
@@ -32,7 +30,7 @@ export interface ResumeTailorStudioProps {
     updatedAtsScore: number,
     updatedSemanticScore: number,
     updatedBreakdown?: Record<string, number> | null,
-    updatedScoreDetails?: ScoreDetails | null
+    updatedScoreDetails?: any
   ) => void;
   onClose?: () => void;
 }
@@ -40,7 +38,6 @@ export interface ResumeTailorStudioProps {
 export const ResumeTailorStudio: React.FC<ResumeTailorStudioProps> = ({
   resumeId,
   jobId,
-  runId,
   jobTitle,
   companyName,
   initialSuggestions,
@@ -90,7 +87,7 @@ export const ResumeTailorStudio: React.FC<ResumeTailorStudioProps> = ({
 
       // 2. Fetch suggestions only if not provided or forceRefresh
       if (!hasInitial) {
-        const res = await fetchJobSuggestions(resumeId, jobId, runId);
+        const res = await fetchJobSuggestions(resumeId, jobId);
         if (res?.suggestions) {
           setSuggestions(res.suggestions);
           // Pre-populate any accepted suggestions if returned from backend
@@ -109,7 +106,7 @@ export const ResumeTailorStudio: React.FC<ResumeTailorStudioProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [resumeId, jobId, runId, initialSuggestions]);
+  }, [resumeId, jobId, initialSuggestions]);
 
   useEffect(() => {
     loadStudioData();
@@ -124,7 +121,6 @@ export const ResumeTailorStudio: React.FC<ResumeTailorStudioProps> = ({
 
     try {
       const result = await applySuggestion(resumeId, jobId, {
-        runId,
         suggestionId: suggestion.id,
         section: suggestion.section,
         itemIndex: suggestion.itemIndex,

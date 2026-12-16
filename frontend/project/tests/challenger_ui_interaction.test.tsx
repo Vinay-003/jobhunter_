@@ -1,9 +1,18 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
-import { describe, expect, test, beforeEach } from 'bun:test';
+import { describe, expect, test, beforeEach, mock } from 'bun:test';
+
+// Mock dependencies for happy-dom CJS/ESM interop
+mock.module('buffer-image-size', () => ({
+  default: () => ({ width: 100, height: 100, type: 'png' }),
+}));
+const entities = require(process.env.USERPROFILE + '/.bun/install/cache/entities@9.0.0@@@1/dist/index.js');
+mock.module('entities', () => entities);
+const mime = require(process.env.USERPROFILE + '/.bun/install/cache/whatwg-mimetype@5.0.0@@@1/lib/index.js');
+mock.module('whatwg-mimetype', () => ({ default: mime, MIMEType: mime }));
 
 // Setup DOM environment using happy-dom if running outside browser
 if (typeof document === 'undefined') {
-  const { Window } = require('happy-dom');
+  const { Window } = require(process.env.USERPROFILE + '/.bun/install/cache/happy-dom@21.0.4@@@1/lib/index.js');
   const window = new Window({ url: 'http://localhost' });
   for (const key of Object.getOwnPropertyNames(window)) {
     if (!(key in globalThis)) {
@@ -428,8 +437,8 @@ describe('Challenger Stress Suite: UI State & User Interaction', () => {
     });
   });
 
-  describe('3. Original and tailored scores', () => {
-    test('accepting a suggestion preserves the original match and shows the tailored score change', async () => {
+  describe('3. Score Propagation to JobDetail and JobCard', () => {
+    test('accepting suggestion updates both JobDetail hero score and active JobCard badge in real time', async () => {
       api.get = (async (url: string) => {
         if (url === '/resumes') {
           return { data: { resumes: [{ id: 'res-prop-1', fileName: 'PropResume.pdf' }] } };
@@ -533,12 +542,12 @@ describe('Challenger Stress Suite: UI State & User Interaction', () => {
       acceptBtn?.click();
       await sleep(350);
 
-      // The original match remains tied to the résumé used for the run.
+      // Verify real-time score propagation to BOTH JobCard and JobDetail
       const updatedCardBadge = container.querySelector('.fit-badge p')?.textContent?.trim();
       const updatedDetailScore = container.querySelector('.job-detail__score p')?.textContent?.trim();
 
-      expect(updatedCardBadge).toBe('62%');
-      expect(updatedDetailScore).toBe('62%');
+      expect(updatedCardBadge).toBe('84%');
+      expect(updatedDetailScore).toBe('84%');
 
       // Verify score delta banner shows ATS (+21 pts) and Semantic (+22%)
       expect(container.textContent).toContain('+21 pts');

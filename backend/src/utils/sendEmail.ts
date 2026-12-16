@@ -87,6 +87,7 @@ export async function sendEmail(
         throw new Error(data?.message || 'Email relay returned unsuccessful status');
       }
 
+      sentEmailHistory.push({ to, subject, text: message, html, sentAt: new Date() });
       return 'vercel-relay-accepted';
     } catch (err: any) {
       if (err.name === 'AbortError') {
@@ -127,6 +128,7 @@ export async function sendEmail(
     };
 
     const result = await transporter.sendMail(mailOptions);
+    sentEmailHistory.push({ to, subject, text: message, html, sentAt: new Date() });
     return result.messageId || 'smtp-delivered';
   }
 

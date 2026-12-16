@@ -77,7 +77,7 @@ export default function AtsPage() {
         : await api.post('/analyses/jd-match', { resumeId, jobDescription, targetLevel }, { timeout: 260000 });
       const data = response.data as { analysisId?: string; [key: string]: unknown };
       if (!data?.analysisId) throw new Error('Analysis completed but no report id was returned.');
-      navigate(`/app/analysis/${data.analysisId}`, { state: { notice: evictionMessage } });
+      navigate(`/app/analysis/${data.analysisId}`, { state: { initialAnalysis: data, fileName, mode, createdAt: new Date().toISOString(), notice: evictionMessage } });
     } catch (err) { setError(getApiErrorMessage(err)); }
     finally { setLoading(false); }
   };

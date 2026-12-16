@@ -17,9 +17,11 @@ services:
     region: oregon
     plan: free
     rootDir: backend
-    branch: master
+    branch: dev
+    installCommand: npm ci --include=dev
     buildCommand: npm ci --include=dev && npm run build
-    # Apply database migrations before merging into master. Render Free has no pre-deploy command.
+    # Run migrations as an explicit deploy step, never from web-process startup.
+    preDeployCommand: node dist/db/migrate.js
     startCommand: node dist/server.js
     healthCheckPath: /health
     # Alternative health path (also served): /api/v1/health
@@ -95,8 +97,6 @@ services:
         sync: false
       - key: AWS_SAGEMAKER_ENDPOINT_NAME
         sync: false
-      - key: LOCAL_EMBEDDING_FALLBACK
-        sync: false
       - key: EMBEDDING_MODEL_ID
         value: anass1209/resume-job-matcher-all-MiniLM-L6-v2
       # Cache-scope pin: without this, modelRevision is null, embedCached never
@@ -115,12 +115,28 @@ services:
         value: mercury-3
       - key: PYTHON_SERVICE_URL
         sync: false
-      # ---- Optional Dataglif+JobBERT JD extraction sidecar (off by default) ----
-      # Enable only after deploying backend/python/jd_extract_service.py on a
-      # host with the HF checkpoints cached; Render free (512MB) cannot hold them.
-      - key: JD_MODEL_EXTRACTION_ENABLED
-        value: "false"
-      - key: JD_EXTRACT_SERVICE_URL
+
+  # ---------------------------------------------------------------------------
+  # Frontend — Vite React SPA (static site)
+  # Render requires `type: web` + `runtime: static` for static sites
+  # Static sites cannot have `region` (Render picks automatically)
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: jobhunter
+    runtime: static
+    branch: dev
+    rootDir: frontend/project
+    installCommand: npm ci --include=dev
+    buildCommand: npm ci --include=dev && npm run build
+    staticPublishPath: dist
+    # SPA fallback — required for react-router
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
         sync: false
-      - key: JD_EXTRACT_TIMEOUT_MS
-        value: "15000"
+      # Legacy alias still read by some builds; keep in sync
+      - key: VITE_API_URL
+        sync: false

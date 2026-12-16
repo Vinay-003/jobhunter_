@@ -12,7 +12,7 @@ export function redactProfessionalText(text: string | null | undefined): string 
     .replace(/\s+/g, ' ').trim();
 }
 
-export function professionalEvidence(profile: ResumeProfile, includeTitle = true): string[] {
+export function professionalEvidence(profile: ResumeProfile): string[] {
   const chunks: string[] = [];
   if (profile.skills?.length) chunks.push(`Skills: ${profile.skills.join(', ')}`);
   const records = [...(profile.experience ?? []), ...(profile.projects ?? [])];
@@ -43,7 +43,7 @@ export function professionalEvidence(profile: ResumeProfile, includeTitle = true
     }
     for (const part of rawParts) {
       if (!part.trim()) continue;
-      const safe = redactProfessionalText(`${includeTitle ? title : ''} ${part}`).slice(0, 2000);
+      const safe = redactProfessionalText(`${title} ${part}`).slice(0, 2000);
       if (safe && !/^(?:\[email removed\]|\[phone removed\]|\[profile link removed\]\s*)+$/i.test(safe)) chunks.push(safe);
     }
   }
