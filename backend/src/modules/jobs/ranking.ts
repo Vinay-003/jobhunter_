@@ -210,9 +210,15 @@ export async function rankJobsBatch(
     }),
   ])];
 
+  // Index-aligned overrides are only safe when the caller supplied exactly
+  // one parse per job. A length mismatch means the array was built against
+  // a different (e.g. pre-filter) job list, so ignore the seam entirely
+  // rather than apply one job's parse to another job.
+  const parsedOverrides = opts?.parsedJdByIndex && opts.parsedJdByIndex.length === jobs.length
+    ? opts.parsedJdByIndex : undefined;
   const perJobTexts = jobs.map((job, idx) => {
     const jobText = `${job.title} ${job.description ?? ''}`;
-    const parsed = opts?.parsedJdByIndex?.[idx] ?? parseJd(`Job title: ${job.title}\n${job.description ?? ''}`);
+    const parsed = parsedOverrides?.[idx] ?? parseJd(`Job title: ${job.title}\n${job.description ?? ''}`);
     // Responsibilities stay UNCAPPED for scoring (regression test guards this);
     // embed volume is bounded by the round-robin MAX_JOB_TEXTS cap below.
     const responsibilities = parsed.responsibilities;

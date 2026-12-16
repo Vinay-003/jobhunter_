@@ -327,6 +327,13 @@ STOP_HEAD = re.compile(
     r"^(?:essential|must(?:\s+to)?[\s-]?have|minimum|required|requirements?|qualifications?|what\s+(?:we|you)\b|ideally|skills?\s+(?:required|needed))",
     re.I,
 )
+# Neutral section headings (incl. prefixed forms STOP_HEAD misses, e.g.
+# "Experience:", "Core Qualifications:") also bound preferred inheritance:
+# skills under them must not inherit an earlier Preferred heading above.
+NEUTRAL_HEAD = re.compile(
+    r"^(?:(?:core|key|primary|main|technical|job|role)\s+)?(?:experience|qualifications?|requirements?|skills?|competencies|education|responsibilities|duties|benefits|compensation|overview|employment|location|about)\b",
+    re.I,
+)
 # Preferred headings (markdown/numbering/bullets stripped before matching).
 PREF_HEAD = re.compile(
     r"^(?:preferred|nice[-\s]to[-\s]haves?|good[-\s]to[-\s]haves?|bonus|desired|additional\s+(?:skills?|qualifications?|experience|requirements?)|plus(?=\s+(?:skills?|qualifications?|points?)\b|$)|helpful|would\s+be\s+nice|extra\s*credit)\b",
@@ -337,7 +344,7 @@ DUTY_VERB = re.compile(
     r"(?:you\s+(?:will|can|'ll|'d)|in\s+this\s+role|responsible\s+for|design|develop|build|implement|collaborate|maintain|support|lead|provide|engage|mentor|drive|work|help|create|write|test|debug|integrate|deploy|optimize|analy[sz]e|manage|handle|coordinate|review|document|configure)(?=\s|,|$)",
     re.I,
 )
-YEAR_RE = re.compile(r"(?<!\d)(\d{1,2})(?!\d)\s*(?:\+|[-–—]|to)?\s*(?:\d{1,2}\s*)?\+?\s*(?:years?|yrs?)\b", re.I)
+YEAR_RE = re.compile(r"(?<![\d.])(\d{1,2}(?:\.\d+)?)(?!\d)\s*(?:\+|[-–—]|to)?\s*(?:\d{1,2}(?:\.\d+)?\s*)?\+?\s*(?:years?|yrs?)\b", re.I)
 ALT_GAP = re.compile(
     r"\s*,?\s*(?:or|/|and/or)(?:\s+(?:comparable|similar|equivalent|related|superior|higher)(?:\s+[A-Za-z]+){0,3})?\s*,?\s*",
     re.I,
@@ -460,7 +467,7 @@ def preferred_flags(text, skills):
                 if PREF_HEAD.search(cleaned_lines[k]):
                     pref = True
                     break
-                if STOP_HEAD.search(cleaned_lines[k]):
+                if STOP_HEAD.search(cleaned_lines[k]) or NEUTRAL_HEAD.search(cleaned_lines[k]):
                     break
         flags.append(pref)
     return flags
@@ -494,7 +501,12 @@ def _requirement_groups(text, skills):
     single wrapped newline) form a unit; sentence terminators and blank
     lines break units. A unit containing any or/slash gap ("A, B, or C",
     "X or Y") becomes one anyOf group; otherwise each skill is its own
-    required singleton. Skills must carry `required` (bool).
+    required singleton. Two mixes never collapse into one anyOf: a
+    separator gap AFTER an alternative cluster starts a new unit
+    ("A, B, or C, and D" -> anyOf[A,B,C] + singleton D), and an anyOf
+    cluster whose skills mix required/preferred flags stays singletons
+    (a preferred-only candidate must not satisfy a required alternative).
+    Skills must carry `required` (bool).
     Group required = any constituent required.
     """
     srt = sorted(skills, key=lambda s: s["start"])
@@ -510,7 +522,8 @@ def _requirement_groups(text, skills):
 
     def flush_singleton(sp):
         groups.append({
-            "allOf": [sp["text"]], "anyOf": [], "required": not sp.get("preferred", False),
+            "allOf": [sp["text"]], "anyOf": [],
+            "required": sp["required"] if "required" in sp else not sp.get("preferred", False),
             "confidence": 0.8, "evidence": sp["text"], "start": sp["start"], "end": sp["end"],
         })
 
@@ -521,10 +534,14 @@ def _requirement_groups(text, skills):
         if b is None or kind is None:
             units.append((cur, cur_has_alt))
             cur, cur_has_alt = [], False
+        elif kind == "sep" and cur_has_alt and len(cur) > 1:
+            units.append((cur, True))
+            cur, cur_has_alt = [], False
         elif kind == "alt":
             cur_has_alt = True
     for unit, has_alt in units:
-        if has_alt and len(unit) > 1:
+        flags = {bool(s["required"]) if "required" in s else not s.get("preferred", False) for s in unit}
+        if has_alt and len(unit) > 1 and len(flags) == 1:
             flush_anyof(unit)
         else:
             for sp in unit:
@@ -582,8 +599,10 @@ def _years_minimum(text, exp_spans):
     """Low end of the smallest years mention (1..60), or None.
 
     Ranges accept -, en/em dash, or 'to'; the first number is the minimum
-    (fixes "3 to 5 years" re-anchoring to 5). Digit guards reject "100
-    years" truncating to 10. Preferred-context spans are NOT excluded:
+    (fixes "3 to 5 years" re-anchoring to 5). Decimals are ceiled ("2.5+
+    years" -> 3, never 5 re-anchored from the fractional digit). Digit
+    guards reject "100 years" truncating to 10. Preferred-context spans
+    are NOT excluded:
     bounded preferred detection proved too fragile for eligibility
     gating, and the TS merge already prefers heuristic years when found.
     """
@@ -592,7 +611,8 @@ def _years_minimum(text, exp_spans):
         m = YEAR_RE.search(sp["text"])
         if not m:
             continue
-        y = int(m.group(1))
+        value = float(m.group(1))
+        y = int(value) if value.is_integer() else int(value) + 1
         if 1 <= y <= 60 and (best is None or y < best):
             best = y
     return best

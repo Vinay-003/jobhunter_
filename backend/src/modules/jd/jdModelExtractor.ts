@@ -30,9 +30,30 @@ export type ModelExtractorOptions = {
   fetchFn?: typeof fetch;
 };
 
+/** Hard cap on sidecar array sizes processed per field: legitimate output
+ *  for a <=50k-char JD is far below this, and an unbounded payload would
+ *  otherwise be scanned item-by-item against the full JD text. */
+const MAX_MODEL_ITEMS = 1000;
+
 function strings(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map(item => item.trim());
+  return value.slice(0, MAX_MODEL_ITEMS).filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map(item => item.trim());
+}
+
+/**
+ * Years counts the JD text literally supports near "years/yrs", as both the
+ * floor and ceiling of any decimal mention ("2.5+ years" supports 2 and 3,
+ * never 5 re-anchored from the fractional digit, and never a count that
+ * appears nowhere in the text).
+ */
+function textualYears(text: string): Set<number> {
+  const accepted = new Set<number>();
+  const re = /(?<![\d.])(\d{1,2}(?:\.\d+)?)(?!\d)\s*(?:\+|[-–—]|to)?\s*(?:\d{1,2}(?:\.\d+)?\s*)?\+?\s*(?:years?|yrs?)\b/gi;
+  for (const match of text.matchAll(re)) {
+    const value = Number(match[1]);
+    if (Number.isFinite(value)) { accepted.add(Math.floor(value)); accepted.add(Math.ceil(value)); }
+  }
+  return accepted;
 }
 
 /**
@@ -79,7 +100,7 @@ function trimmedBounds(source: string, start: number, end: number): [number, num
 function sanitizedEvidence(value: unknown, source: string): ModelExtraction['responsibilityEvidence'] {
   if (!Array.isArray(value)) return [];
   const out: ModelExtraction['responsibilityEvidence'] = [];
-  for (const item of value) {
+  for (const item of value.slice(0, MAX_MODEL_ITEMS)) {
     if (!item || typeof item !== 'object') continue;
     const { text, start, end, confidence } = item as Record<string, unknown>;
     if (typeof text !== 'string' || !text.trim()) continue;
@@ -95,7 +116,7 @@ function sanitizedEvidence(value: unknown, source: string): ModelExtraction['res
 function sanitizedGroups(value: unknown, source: string): RequirementGroup[] {
   if (!Array.isArray(value)) return [];
   const out: RequirementGroup[] = [];
-  for (const item of value) {
+  for (const item of value.slice(0, MAX_MODEL_ITEMS)) {
     if (!item || typeof item !== 'object') continue;
     const g = item as Record<string, unknown>;
     const allOf = strings(g.allOf);
@@ -107,17 +128,19 @@ function sanitizedGroups(value: unknown, source: string): RequirementGroup[] {
     if (!Number.isInteger(g.start) || !Number.isInteger(g.end) || g.start < 0 || g.end <= g.start || g.end > source.length) continue;
     if (typeof g.required !== 'boolean') continue;
     const [s, e] = trimmedBounds(source, g.start, g.end);
+    const skills = [...allOf, ...anyOf];
+    // Bound the slice BEFORE copying/lowercasing/scanning it, so a
+    // whole-JD span is rejected without paying for the scans.
+    const skillChars = skills.reduce((n, skill) => n + skill.length, 0);
+    if (e - s > skillChars + 32 * skills.length + 64) continue;
     const slice = source.slice(s, e);
     const sliceLower = slice.toLowerCase();
-    const skills = [...allOf, ...anyOf];
     if (!skills.every(skill => occursInText(sliceLower, skill.toLowerCase()))) continue;
     // Require explicit evidence equal to the slice, and bound the slice so
     // a whole-JD span cannot fabricate arbitrary groupings.
     if (typeof g.evidence !== 'string' || !g.evidence.trim()) continue;
     const evidence = g.evidence.trim();
     if (evidence !== slice) continue;
-    const skillChars = skills.reduce((n, skill) => n + skill.length, 0);
-    if (slice.length > skillChars + 32 * skills.length + 64) continue;
     out.push({
       allOf, anyOf, required: g.required,
       confidence: typeof g.confidence === 'number' && g.confidence >= 0 && g.confidence <= 1 ? g.confidence : 0.7,
@@ -157,7 +180,11 @@ export async function fetchModelExtraction(
     const responsibilities = stringsInText(body.responsibilities, sourceLower);
     const responsibilityEvidence = sanitizedEvidence(body.responsibilityEvidence, text);
     const requirementGroups = sanitizedGroups(body.requirementGroups, text);
-    const yearsExperience = typeof body.yearsExperience === 'number' && Number.isInteger(body.yearsExperience) && body.yearsExperience > 0 && body.yearsExperience <= 60 ? body.yearsExperience : null;
+    // Range alone is not evidence: the count must literally occur in the JD
+    // near years/yrs (floor or ceiling of a decimal mention). An invented
+    // count (e.g. 60 for a JD that mentions no tenure) is dropped.
+    const candidateYears = typeof body.yearsExperience === 'number' && Number.isInteger(body.yearsExperience) && body.yearsExperience > 0 && body.yearsExperience <= 60 ? body.yearsExperience : null;
+    const yearsExperience = candidateYears !== null && textualYears(text).has(candidateYears) ? candidateYears : null;
     if (!requiredSkills.length && !preferredSkills.length && !responsibilities.length
       && !responsibilityEvidence.length && !requirementGroups.length && yearsExperience === null) return null;
     return {

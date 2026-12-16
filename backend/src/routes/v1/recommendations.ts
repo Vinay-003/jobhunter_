@@ -251,10 +251,14 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
         let consecutiveMisses = 0;
         const modelParsed = new Map<any, ParsedJobDescription>();
         for (let start = 0; start < topK.length; start += 2) {
-          if (Date.now() > deadline || consecutiveMisses >= 3) break;
+          // Propagate the remaining phase budget into each model call so a
+          // chunk starting near the deadline cannot overrun it by a full
+          // per-job timeout (DB + sidecar + insert are not deadline-aware).
+          const remainingMs = deadline - Date.now();
+          if (remainingMs < 1_000 || consecutiveMisses >= 3) break;
           const chunk = topK.slice(start, start + 2);
           const results = await Promise.all(chunk.map((c: any) =>
-            parseJdCached(`Job title: ${c.title}\n${c.description ?? ''}`, { timeoutMs: 6_000 })));
+            parseJdCached(`Job title: ${c.title}\n${c.description ?? ''}`, { timeoutMs: Math.min(6_000, remainingMs) })));
           chunk.forEach((c: any, idx) => {
             if (results[idx].source === 'heuristic') {
               consecutiveMisses += 1;
@@ -265,13 +269,15 @@ async function executeRecommendationRun(ctx: RunContext): Promise<void> {
           });
         }
         if (modelParsed.size) {
+          // Record the parsed count before rescoring so diagnostics still
+          // reflect successful model calls if the rescore itself throws.
+          jdModelParsed = modelParsed.size;
           const subset = [...modelParsed.keys()];
           const rescored = await rankJobsBatch(profile, subset, {
             preferences: searchPreferences, ownerId: userId,
             parsedJdByIndex: subset.map((c: any) => modelParsed.get(c)),
           });
           subset.forEach((c: any, idx) => Object.assign(c, rescored[idx]));
-          jdModelParsed = modelParsed.size;
         }
       } catch {
         // Best-effort pass: heuristic scores from the first pass stand.

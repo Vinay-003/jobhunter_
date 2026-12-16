@@ -66,7 +66,10 @@ describe('jdModelExtractor merge', () => {
   test('valid model output merges as a deduped superset with validated offsets', async () => {
     const buildAt = JD.indexOf('Build REST APIs');
     const graphqlAt = JD.indexOf('GraphQL');
-    const result = await parseJdWithOptionalModel(JD, {
+    // The mock reports yearsExperience: 3, so the JD must literally say so
+    // (invented counts are now dropped by textual validation).
+    const jdWithYears = `${JD}\nWe require 3+ years of experience with Node.js and GraphQL.`;
+    const result = await parseJdWithOptionalModel(jdWithYears, {
       enabled: true, serviceUrl: 'http://sidecar.local',
       fetchFn: mockFetch({
         mode: 'scoped',
@@ -84,7 +87,7 @@ describe('jdModelExtractor merge', () => {
         yearsExperience: 3,
       }),
     });
-    const base = parseJd(JD);
+    const base = parseJd(jdWithYears);
     for (const skill of base.requiredSkills) expect(result.requiredSkills).toContain(skill);
     expect(result.requiredSkills).toContain('GraphQL');
     expect(result.preferredSkills).toContain('Kubernetes');
@@ -189,9 +192,29 @@ describe('jdModelExtractor extractive validation (boundaries, offsets, groups)',
     expect(jd.slice(ev.start, ev.end)).toBe('Build REST APIs with Node.js.');
   });
 
-  test('years boundaries: 0, 3.5, 61 dropped; 60 kept', async () => {
+  test('years boundaries: 0, 3.5, 61 dropped; 60 kept when textually present', async () => {
     for (const [years, want] of [[0, null], [3.5, null], [61, null], [60, 60]] as const) {
-      const model = await fetchModelExtraction(JD, {
+      const jd = years === 60 ? `${JD}\nCandidates need 60 years of experience.` : JD;
+      const model = await fetchModelExtraction(jd, {
+        enabled: true, serviceUrl: 'http://sidecar.local',
+        fetchFn: mockFetch({ requiredSkills: ['Node.js'], preferredSkills: [], responsibilities: [], yearsExperience: years }),
+      });
+      expect(model!.yearsExperience).toBe(want);
+    }
+  });
+
+  test('yearsExperience must occur in the JD text near years/yrs (invented values dropped)', async () => {
+    // JD fixture contains no years mention at all.
+    const invented = await fetchModelExtraction(JD, {
+      enabled: true, serviceUrl: 'http://sidecar.local',
+      fetchFn: mockFetch({ requiredSkills: ['Node.js'], preferredSkills: [], responsibilities: [], yearsExperience: 5 }),
+    });
+    expect(invented!.yearsExperience).toBeNull();
+    // Decimal mentions: "2.5+ years" accepts the ceiled 3, not an invented 5
+    // (the digit after the decimal point must not re-anchor as its own count).
+    const jdDecimal = 'Developer\n2.5+ years of experience with Node.js required.';
+    for (const [years, want] of [[3, 3], [5, null]] as const) {
+      const model = await fetchModelExtraction(jdDecimal, {
         enabled: true, serviceUrl: 'http://sidecar.local',
         fetchFn: mockFetch({ requiredSkills: ['Node.js'], preferredSkills: [], responsibilities: [], yearsExperience: years }),
       });

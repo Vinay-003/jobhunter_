@@ -35,6 +35,17 @@ class PreferredFlagsTest(unittest.TestCase):
         got = self.flags(text, ["Docker", "Kubernetes", "Redis", "Kafka", "Spark", "Flink", "Airflow", "Terraform"])
         self.assertEqual(got, [True] * 8)
 
+    def test_neutral_heading_stops_preferred_inheritance(self):
+        # "Experience:" / "Core Qualifications:" are neutral section headings:
+        # skills under them must not inherit an earlier Preferred heading.
+        for head in ["Experience:", "Core Qualifications:"]:
+            text = f"Preferred Skills:\n- Kubernetes\n{head}\n- Java\n- Python"
+            self.assertEqual(
+                self.flags(text, ["Kubernetes", "Java", "Python"]),
+                [True, False, False],
+                head,
+            )
+
     def test_required_heading_stops_preferred_inheritance(self):
         text = "Preferred: Kubernetes\nRequirements\n- PostgreSQL\n- Redis"
         self.assertEqual(self.flags(text, ["Kubernetes", "PostgreSQL", "Redis"]), [True, False, False])
@@ -160,6 +171,26 @@ class RequirementGroupsTest(unittest.TestCase):
         # CI and CD must not become anyOf alternatives of each other.
         self.assertFalse(any("CI" in g["anyOf"] and "CD" in g["anyOf"] for g in gs))
 
+    def test_mixed_and_or_splits_after_alternative(self):
+        # "A, B, or C, and D": D is an additional requirement, not a fourth
+        # alternative. A candidate with one database must not satisfy D.
+        text = "- PostgreSQL, Redis, or MongoDB, and GraphQL are required."
+        gs = self.groups(text, ["PostgreSQL", "Redis", "MongoDB", "GraphQL"])
+        anyofs = [g for g in gs if g["anyOf"]]
+        self.assertEqual(len(anyofs), 1)
+        self.assertEqual(anyofs[0]["anyOf"], ["PostgreSQL", "Redis", "MongoDB"])
+        singletons = [g["allOf"] for g in gs if g["allOf"]]
+        self.assertIn(["GraphQL"], singletons)
+
+    def test_mixed_required_flag_alternatives_stay_singletons(self):
+        # Python-only (preferred) must not satisfy a required "Java or Python"
+        # alternative group.
+        text = "- Java or Python is a plus"
+        gs = self.groups(text, ["Java", "Python"], preferred={"Python"})
+        self.assertFalse(any(set(g["anyOf"]) == {"Java", "Python"} for g in gs))
+        by_skill = {g["allOf"][0]: g["required"] for g in gs if g["allOf"]}
+        self.assertEqual(by_skill, {"Java": True, "Python": False})
+
     def test_preferred_singleton_not_required(self):
         text = "- Kubernetes is a plus"
         gs = self.groups(text, ["Kubernetes"], preferred={"Kubernetes"})
@@ -208,6 +239,15 @@ class YearsTest(unittest.TestCase):
     def test_implausible_years_rejected(self):
         text = "100 years of stuff"
         self.assertIsNone(svc._years_minimum(text, [self.span(text, "100 years")]))
+
+    def test_decimal_years_ceiled_not_reanchored(self):
+        # "2.5+ years" is 3 (ceiled), never 5 from the fractional digit.
+        text = "We need 2.5+ years of experience."
+        self.assertEqual(svc._years_minimum(text, [self.span(text, "2.5+ years")]), 3)
+        text = "We need 3.5 years of experience."
+        self.assertEqual(svc._years_minimum(text, [self.span(text, "3.5 years")]), 4)
+        text = "We need 2.0 years of experience."
+        self.assertEqual(svc._years_minimum(text, [self.span(text, "2.0 years")]), 2)
 
 
 class DashSplitTest(unittest.TestCase):
